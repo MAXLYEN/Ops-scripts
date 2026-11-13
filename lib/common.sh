@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # lib/common.sh — 提供配置加载、日志、数据库与站点扫描等公共函数
-# VERSION: 1.5.1
+# VERSION: 1.5.2
+# 1.5.2: bk_upload 上传或校验失败时在告警里带上 rclone 的最后一行报错原文（原先重定向到 /dev/null，日志只剩「上传失败」看不出是 401 还是配额满）；ensure_rclone 默认最低版本 RCLONE_MIN_VERSION 从 1.75.0 升到 1.76.0。
 # 1.5.1: OPS_COMMON_VERSION 跟上头部版本（1.4.1、1.5.0 两次升级都没改它，一直停在 1.4.0）；tests/lint.sh 从此检查两者一致。函数行为不变。
 # 1.5.0: 新增 PostgreSQL 进包（bk_pg：库本身的权限与设置另导成 db/pg/<库>.props.sql（REVOKE / GRANT ON DATABASE、ALTER DATABASE … SET），pg_restore 不带 --create 时不恢复这些；pg_dumpall --globals-only 导角色与密码哈希、每个非模板库 pg_dump -Fc 并用 pg_restore --list 读一遍；pg_hba.conf、postgresql.auto.conf、pg_ident.conf 记为 pg-conf，postgresql.conf 只作参考），PG_BIN_DIR 没配就跳过；连不上与 MySQL 同样重试、带报错原文（共用 _bk_try）。bk_compose_projects 也收 compose 用 env_file 引用的文件。EXTRA_SNAPSHOT_EXCLUDES 给 EXTRA_SNAPSHOT_PATHS 里的目录排除子路径。系统配置多收 /etc/systemd/logind.conf.d（PostgreSQL 要的 RemoveIPC=no）。
 # 1.4.1: 新增 bk_mysql_bin：宝塔机优先用面板自带、与服务端同版本的客户端（/www/server/mysql/bin），PATH 里的 mysql 可能被别的软件包换成 MariaDB 客户端，它默认找 /run/mysqld/mysqld.sock，连不上宝塔的 MySQL（2026-10-15 生产 hk-host-backup 因此失败）。bk_mysql_ready 连不上时隔 BK_MYSQL_RETRY_WAIT 秒（默认 30）重试，共 BK_MYSQL_TRIES 次（默认 3），告警里带上客户端路径和 MySQL 的报错原文。
@@ -20,7 +21,7 @@ set -o pipefail
 
 OPS_ENV_FILE="${OPS_ENV_FILE:-/etc/ops-scripts/env.conf}"
 # shellcheck disable=SC2034  # 供调用方查询公共库版本
-OPS_COMMON_VERSION="1.5.1"
+OPS_COMMON_VERSION="1.5.2"
 
 # ── 输出 ────────────────────────────────────────────────────
 # 时间戳在调用时计算，不用启动时冻结的变量 —— 否则长任务的日志
@@ -178,10 +179,10 @@ docker_chain_ok() {
 rclone_version() { rclone version 2>/dev/null | awk 'NR == 1 { v = $2; sub(/^v/, "", v); sub(/-.*/, "", v); print v }'; }
 ver_ge() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" = "$2" ]; }   # ver_ge <甲> <乙>：甲 ≥ 乙
 
-# ensure_rclone：缺失或低于 RCLONE_MIN_VERSION（默认 1.75.0）时，从 downloads.rclone.org 取当前版本，
+# ensure_rclone：缺失或低于 RCLONE_MIN_VERSION（默认 1.76.0）时，从 downloads.rclone.org 取当前版本，
 # 用同目录的 SHA256SUMS 校验后装到 /usr/local/bin/rclone（PATH 里排在 /usr/bin 前面）。不动配置。
 ensure_rclone() {
-  local min=${RCLONE_MIN_VERSION:-1.75.0} cur="" arch ver zip dir tmp base=${RCLONE_DL_BASE:-https://downloads.rclone.org}
+  local min=${RCLONE_MIN_VERSION:-1.76.0} cur="" arch ver zip dir tmp base=${RCLONE_DL_BASE:-https://downloads.rclone.org}
   command -v rclone >/dev/null 2>&1 && cur=$(rclone_version)
   if [ -n "$cur" ] && ver_ge "$cur" "$min"; then return 0; fi
   case "$(uname -m)" in
@@ -1114,20 +1115,22 @@ bk_prune_remote() {
 # bk_upload <包路径> <网盘子目录>：包和旁边的 .sha256 传到 RCLONE_REMOTES 的每个网盘并按大小校验。
 # 返回失败的网盘个数（0 = 全部成功）。云盘写入后元数据有延迟，校验前等 BK_UPLOAD_SETTLE 秒（默认 10）
 bk_upload() {
-  local f=$1 sub=${2%/} r fail=0
+  local f=$1 sub=${2%/} r fail=0 err
   for r in ${RCLONE_REMOTES:-}; do
     log "上传到 ${r}:${sub}"
-    if rclone copy "$f" "${r}:${sub}/" --retries 3 --low-level-retries 10 >/dev/null 2>&1 \
-       && rclone copy "$f.sha256" "${r}:${sub}/" --retries 3 >/dev/null 2>&1; then
+    if err=$(rclone copy "$f" "${r}:${sub}/" --retries 3 --low-level-retries 10 2>&1 >/dev/null) \
+       && err=$(rclone copy "$f.sha256" "${r}:${sub}/" --retries 3 2>&1 >/dev/null); then
       sleep "${BK_UPLOAD_SETTLE:-10}"
-      if rclone check "$(dirname "$f")" "${r}:${sub}/" --one-way --size-only \
-           --include "$(basename "$f")" --include "$(basename "$f").sha256" >/dev/null 2>&1; then
+      if err=$(rclone check "$(dirname "$f")" "${r}:${sub}/" --one-way --size-only \
+           --include "$(basename "$f")" --include "$(basename "$f").sha256" 2>&1 >/dev/null); then
         log "  ✓ ${r} 上传并校验通过"
       else
-        warn "${r}:${sub} 上传后校验未通过"; fail=$((fail + 1))
+        err=$(grep -v '^$' <<<"$err" | tail -n 1)
+        warn "${r}:${sub} 上传后校验未通过${err:+：$err}"; fail=$((fail + 1))
       fi
     else
-      warn "${r}:${sub} 上传失败"; fail=$((fail + 1))
+      err=$(grep -v '^$' <<<"$err" | tail -n 1)
+      warn "${r}:${sub} 上传失败${err:+：$err}"; fail=$((fail + 1))
     fi
   done
   return "$fail"

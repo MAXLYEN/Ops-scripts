@@ -2,6 +2,14 @@
 
 各文件独立编号。本次按现有头注释建立目录记录；旧注释未标日期的版本保持日期未记载，不补造历史。
 
+## 2026-11-13：`bk_upload` 带上 rclone 报错原文；`ensure_rclone` 默认最低版本升到 1.76.0
+
+2026-11-12 晚 OneDrive 个人版 `createUploadSession` 分片上传因微软后端 `tempauth` 故障返回 `HTTP 401`，`bk_upload` 原先将 `rclone copy` / `rclone check` 的 stderr 重定向到 `/dev/null`，日志和告警邮件里只看得到「上传失败」，看不出具体原因。
+
+| 文件 | 原版本 → 当前版本 | 变更 |
+| --- | --- | --- |
+| `common.sh` | 1.5.1 → 1.5.2 | `bk_upload` 在 `rclone copy` 或 `rclone check` 失败时，把 stderr 最后一行非空报错附在 `warn` 告警后面；`ensure_rclone` 默认 `RCLONE_MIN_VERSION` 从 `1.75.0` 升到 `1.76.0` |
+
 ## 2026-10-18：版本常量跟上头部
 
 `OPS_COMMON_VERSION` 在 1.4.1、1.5.0 两次升级时都没跟着改，一直是 1.4.0。目前没有调用方读它，但它就是给调用方查版本用的，读到的会是错的。

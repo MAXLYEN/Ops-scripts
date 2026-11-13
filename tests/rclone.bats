@@ -49,18 +49,18 @@ run_ensure() { run bash -c ". $SRC/lib/common.sh; ensure_rclone; echo \"rc=\$?\"
   fake_rclone v1.60.1-DEV
   release v1.80.0
   run_ensure
-  [[ $output == *"rclone 1.60.1，低于 1.75.0"* ]]
+  [[ $output == *"rclone 1.60.1，低于 1.76.0"* ]]
   [[ $output == *"rc=0"* ]]
   [[ $output == *"rclone v1.80.0" ]]
 }
 
 @test "rclone：版本够新就不动，也不去官网取版本号" {
-  fake_rclone v1.75.0
+  fake_rclone v1.76.0
   rm -f "$DL/version.txt"
   run_ensure
   [[ $output == *"rc=0"* ]]
   [[ $output != *"装官方版"* ]]
-  [[ $output == *"rclone v1.75.0" ]]
+  [[ $output == *"rclone v1.76.0" ]]
 }
 
 @test "rclone：校验和对不上就不装，原来的留着" {

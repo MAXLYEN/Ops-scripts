@@ -545,10 +545,11 @@ C=/tmp/bk-test/cloud
 loc() { local r=${1%%:*} p=${1#*:}; p=${p#/}; printf '%s/%s/%s' "$C" "$r" "${p%/}"; }
 cmd=$1; shift
 case "$cmd" in
-  copy) [ -e "/tmp/bk-test/fail-${2%%:*}" ] && exit 1; d=$(loc "$2"); mkdir -p "$d"; cp "$1" "$d/" ;;
+  copy) [ -e "/tmp/bk-test/fail-${2%%:*}" ] && { echo "ERROR : Failed to copy: HTTP error 401 (401 Unauthorized)" >&2; exit 1; }
+        d=$(loc "$2"); mkdir -p "$d"; cp "$1" "$d/" ;;
   check) src=$1 dst=$(loc "$2"); shift 2; inc=()
          while [ $# -gt 0 ]; do [ "$1" = --include ] && { inc+=("$2"); shift; }; shift; done
-         for f in "${inc[@]}"; do cmp -s "$src/$f" "$dst/$f" || exit 1; done ;;
+         for f in "${inc[@]}"; do cmp -s "$src/$f" "$dst/$f" || { echo "NOTICE: Failed to check: sizes differ" >&2; exit 1; }; done ;;
   lsf) d=$(loc "$1"); shift; pat='*'; while [ $# -gt 0 ]; do [ "$1" = --include ] && { pat=$2; shift; }; shift; done
        for f in "$d"/$pat; do [ -f "$f" ] && echo "${f##*/}"; done ;;
   deletefile) rm -f "$(loc "$1")" ;;
@@ -599,7 +600,7 @@ SH
   touch "$T/fail-gdrive"
   run bk_upload "$T/out/vault_20261010_011500.7z" Backups/vault
   [ "$status" -eq 1 ]
-  grep -q 'gdrive:Backups/vault 上传失败' "$WARN_LOG"
+  grep -q 'gdrive:Backups/vault 上传失败：ERROR : Failed to copy: HTTP error 401 (401 Unauthorized)' "$WARN_LOG"
 }
 
 @test "清理：bk_prune_all 按包的档位清本机与每个网盘，本机上限 180 天、网盘 400 天" {
