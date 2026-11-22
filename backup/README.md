@@ -6,10 +6,10 @@
 
 | 文件 | 版本 | 作用 |
 | --- | --- | --- |
-| `litellm-fullbackup.sh` | 2.0.1 | 从汇总机拉取 LiteLLM 节点的库导出与工作目录，加密上传 |
-| `newapi-fullbackup.sh` | 2.0.1 | 从汇总机拉取 new-api 数据，生成一致性快照并加密上传 |
-| `vault-backup.sh` | 1.0.1 | 只备份 Vaultwarden（库、数据目录、配置），每小时一次 |
-| `hk-host-backup.sh` | 1.1.0 | 前置机整机备份：系统、面板、全部 MySQL 账号与业务库（Xboard 等）、宝塔 PostgreSQL 的角色与库（Open WebUI 等）、Xboard 目录、Komari、SubConverter、站点，每天一次 |
+| `litellm-fullbackup.sh` | 2.1.0 | 从汇总机拉取 LiteLLM 节点的库导出与工作目录，加密上传 |
+| `newapi-fullbackup.sh` | 2.1.0 | 从汇总机拉取 new-api 数据，生成一致性快照并加密上传 |
+| `vault-backup.sh` | 1.1.0 | 只备份 Vaultwarden（库、数据目录、配置），每小时一次 |
+| `hk-host-backup.sh` | 1.2.0 | 前置机整机备份：系统、面板、全部 MySQL 账号与业务库（Xboard 等）、宝塔 PostgreSQL 的角色与库（Open WebUI 等）、Xboard 目录、Komari、SubConverter、站点，每天一次 |
 
 ## 运行与更新
 
@@ -44,7 +44,7 @@
 | litellm | `litellm-fullbackup` | 每周日 20:40 | 1 周 |
 | panel | `ops/panel-backup-create` | 每周日 19:30 | 1 周 |
 
-清理按包文件名里的时间戳（按 UTC 解释）分档，本地和每个 rclone 远端各自执行（档位见公共库 `bk_tiers`，`<包名>_KEEP_TIERS` 可改）：
+未启用新轮转时，清理按包文件名里的时间戳（按 UTC 解释）分档，本地和每个 rclone 远端各自执行（档位见公共库 `bk_tiers`，`<包名>_KEEP_TIERS` 可改）：
 
 | 档位 | vault / newapi | hk-host（每天一次） | litellm（每周一次） | 保留 |
 | --- | --- | --- | --- | --- |
@@ -60,6 +60,14 @@
 - 远端逐个 `rclone deletefile`，不用带过滤器的 `rclone delete`，名单外的文件碰不到。
 - 档位配置见 `config/env.example.conf` 的 `<包名>_KEEP_TIERS`、`BACKUP_KEEP_LOCAL_DAYS`、`BACKUP_KEEP_CLOUD_DAYS`。
 - 从旧的「按天数」清理切换过来后，第一次运行会一次删掉大量按天保留的旧包（例如 400 份每日包删到约 50 份），属预期。
+
+### 显式启用的自动轮转
+
+`BACKUP_ROTATION_ENABLED=1` 与 `BACKUP_ROTATION_PERMANENT_DELETE=1` 同时设置后，五类自动备份走 `ops/backup-rotate.sh`。先安装该入口及对应备份脚本，再在真实配置中明确填写 OneDrive、Google Drive 的 rclone 远端名。启用前用 `preview` 看配额、台账与到期候选，用 `adopt-preview` 看旧包接管候选；预览不删包。旧包须逐份 `adopt --name <包名>`，有本机完整包或双盘一致证据，并通过完整字节、SHA-256 与远端元数据哈希核验后才进入可清理台账。OneDrive 核验用 QuickXor 元数据及本机或 Google Drive 字节，不依赖其下载接口。未接管、名称不符、旁注缺失或哈希不一致的文件始终不由新轮转删除。
+
+新轮转按每个网盘独立上传、校验与清理：OneDrive 以 5 GiB、Google Drive 以 15 GiB 为上限；Google 的 `Other` 计入用量，回收站单独报告。OneDrive 上传前尽量留 1 GiB，上传后必须留 512 MiB。空间不足时只永久删除台账中已验证且已到期的本机自动包及同名 `.sha256`；仍不够就保留新本地包并报错。每个 UTC 日、ISO 周、月留**最新**一份；本机最多 180 天并另留一份缓冲，云端通常最多 400 天，hk-host 的 OneDrive 最多 30 天；面板本机留最近 4 份、每盘留最近 3 份。Google Drive 上传校验成功后才收缩本机；两个网盘互不阻断。面板手工上传与未启用轮转的旧流程仍按原有选项运行。
+
+新台账保存在 root 独占的 `/var/lib/ops-scripts/backup-rotation/`。自动清理用 `rclone deletefile` 逐文件删除；中断后的删除状态下次运行会核对远端元数据再续清。轮转不等于恢复演练；云端包仍由 `ops/verify-backup-pass.sh` 定期校验。
 
 ## 包结构
 

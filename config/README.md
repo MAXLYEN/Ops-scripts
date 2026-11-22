@@ -4,7 +4,7 @@
 
 | 文件 | 版本 | 作用 |
 | --- | --- | --- |
-| `env.example.conf` | 2.3.0 | 供运维脚本读取的环境配置模板 |
+| `env.example.conf` | 2.4.0 | 供运维脚本读取的环境配置模板，含备份轮转开关及远端映射 |
 
 ```bash
 install -d -m 700 /etc/ops-scripts

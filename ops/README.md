@@ -18,6 +18,7 @@
 | `script-inventory.sh` | 1.0.2 | 盘点本机脚本并区分仓库来源与本地文件 |
 | `ssl-audit.sh` | 2.1.2 | 核对证书文件、站点引用与续期记录 |
 | `verify-backup-pass.sh` | 3.1.0 | 验证本地密码能否解开云端备份包，核对 `.sha256`，并检查最新包是否过旧 |
+| `backup-rotate.sh` | 1.0.0 | 五类自动备份的只读预览、旧包接管、逐盘配额预检及台账轮转 |
 
 
 ### 云端备份每周校验
@@ -48,8 +49,8 @@ opsget ops/install-backup-cron --apply    # 写入
 | `containerize-and-pin.sh` | 1.1.1 | 把服务改为 compose 管理并锁定镜像 digest |
 | `decommission-archive.sh` | 2.0.2 | 在机器退役前归档最终状态与数据 |
 | `deploy-litellm.sh` | 1.2.4 | 部署 LiteLLM、Postgres 与 Redis 容器 |
-| `panel-backup-upload.sh` | 1.2.0 | 加密并上传面板生成的整机备份包 |
-| `panel-backup-create.sh` | 1.3.0 | 照面板上次的设置生成整机备份，加密上传，本机与云端各留最近几份 |
+| `panel-backup-upload.sh` | 1.3.0 | 加密并上传面板生成的整机备份包；自动任务可接入新轮转 |
+| `panel-backup-create.sh` | 1.4.0 | 照面板上次的设置生成整机备份；新轮转本机留 4 份、各盘留 3 份 |
 | `ssh-allowlist.sh` | 1.1.2 | 本机 SSH 只放行名单里的 IP（ufw）；菜单里新增、删除，改完当场验证，不确认就回滚 |
 | `push-keys.sh` | 1.0.4 | 按主机清单批量下发 SSH 公钥 |
 | `install-backup-cron.sh` | 2.0.0 | 按统一时间表安装备份定时任务（幂等） |

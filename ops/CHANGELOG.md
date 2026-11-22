@@ -2,6 +2,14 @@
 
 各文件独立编号。本次按现有头注释建立目录记录；旧注释未标日期的版本保持日期未记载，不补造历史。
 
+## 2026-11-21：自动备份逐盘配额轮转
+
+| 文件 | 原版本 → 当前版本 | 变更 |
+| --- | --- | --- |
+| `backup-rotate.sh` | 新增 → 1.0.0 | 五类自动包的只读配额及旧包接管预览、完整字节核验、root 台账、逐盘上传与永久清理；只删除经台账验证且到期的成对文件 |
+| `panel-backup-create.sh` | 1.3.0 → 1.4.0 | 显式启用后先上传再清理本机到 4 份；原流程保持可用 |
+| `panel-backup-upload.sh` | 1.2.0 → 1.3.0 | 自动任务使用新轮转；手工上传与旧流程继续使用原参数 |
+
 ## 2026-10-16：链路检查不通先重探
 
 2026-10-15 UTC 20:00 生产 hk-host-backup 失败：PATH 里的 `mysql` 变成了 MariaDB 客户端，它默认找 `/run/mysqld/mysqld.sock`，宝塔的 MySQL 在 `/tmp/mysql.sock`（`--defaults-file` 不读 `/etc/my.cnf`），于是「连不上 MySQL」；同一时间 vault-backup 走 TCP，照常成功。另外 newapi-linkcheck 单次不通就报 `/fail`，Healthchecks 收到失败信号立刻 DOWN，用户觉得「掉线率很高」——实际 10-11 到 10-15 每天 288 次全通，10-16 失败 2 次。

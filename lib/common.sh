@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # lib/common.sh — 提供配置加载、日志、数据库与站点扫描等公共函数
-# VERSION: 1.5.2
+# VERSION: 1.6.0
+# 1.6.0: 新增显式启用的自动备份轮转入口，由 backup-rotate 按网盘串行处理配额、已验证包、上传和本地缓冲。
 # 1.5.2: bk_upload 上传或校验失败时在告警里带上 rclone 的最后一行报错原文（原先重定向到 /dev/null，日志只剩「上传失败」看不出是 401 还是配额满）；ensure_rclone 默认最低版本 RCLONE_MIN_VERSION 从 1.75.0 升到 1.76.0。
 # 1.5.1: OPS_COMMON_VERSION 跟上头部版本（1.4.1、1.5.0 两次升级都没改它，一直停在 1.4.0）；tests/lint.sh 从此检查两者一致。函数行为不变。
 # 1.5.0: 新增 PostgreSQL 进包（bk_pg：库本身的权限与设置另导成 db/pg/<库>.props.sql（REVOKE / GRANT ON DATABASE、ALTER DATABASE … SET），pg_restore 不带 --create 时不恢复这些；pg_dumpall --globals-only 导角色与密码哈希、每个非模板库 pg_dump -Fc 并用 pg_restore --list 读一遍；pg_hba.conf、postgresql.auto.conf、pg_ident.conf 记为 pg-conf，postgresql.conf 只作参考），PG_BIN_DIR 没配就跳过；连不上与 MySQL 同样重试、带报错原文（共用 _bk_try）。bk_compose_projects 也收 compose 用 env_file 引用的文件。EXTRA_SNAPSHOT_EXCLUDES 给 EXTRA_SNAPSHOT_PATHS 里的目录排除子路径。系统配置多收 /etc/systemd/logind.conf.d（PostgreSQL 要的 RemoveIPC=no）。
@@ -21,7 +22,7 @@ set -o pipefail
 
 OPS_ENV_FILE="${OPS_ENV_FILE:-/etc/ops-scripts/env.conf}"
 # shellcheck disable=SC2034  # 供调用方查询公共库版本
-OPS_COMMON_VERSION="1.5.2"
+OPS_COMMON_VERSION="1.6.0"
 
 # ── 输出 ────────────────────────────────────────────────────
 # 时间戳在调用时计算，不用启动时冻结的变量 —— 否则长任务的日志
@@ -1110,6 +1111,17 @@ bk_prune_remote() {
   done <<< "$del"
   [ "$bad" -eq 0 ] || warn "${rem} 有 ${bad} 个过期文件删除失败"
   log "  ✓ ${rem} 按分级保留清理 ${n} 个文件（每月一份保留至 $4 天）"
+}
+
+# bk_rotation_run <包> <类别> <本地目录> <远端列表> [额外参数]
+# 显式启用时由五类备份入口调用；root-owned 台账和按远端锁由独立脚本维护。
+bk_rotation_run() {
+  local f=$1 pkg=$2 dir=$3 remotes=$4 helper=/usr/local/bin/backup-rotate.sh
+  shift 4
+  [ -f "$helper" ] || helper="$(dirname "${BASH_SOURCE[0]}")/../ops/backup-rotate.sh"
+  [ -f "$helper" ] || { warn "找不到 backup-rotate.sh；请先安装轮转入口"; return 1; }
+  bash "$helper" run --archive "$f" --package "$pkg" --local-dir "$dir" \
+    --remotes "$remotes" --cloud-root "${BACKUP_CLOUD_ROOT:-Backups}" "$@"
 }
 
 # bk_upload <包路径> <网盘子目录>：包和旁边的 .sha256 传到 RCLONE_REMOTES 的每个网盘并按大小校验。

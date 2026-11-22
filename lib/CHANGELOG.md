@@ -2,6 +2,12 @@
 
 各文件独立编号。本次按现有头注释建立目录记录；旧注释未标日期的版本保持日期未记载，不补造历史。
 
+## 2026-11-21：自动备份轮转入口
+
+| 文件 | 原版本 → 当前版本 | 变更 |
+| --- | --- | --- |
+| `common.sh` | 1.5.2 → 1.6.0 | 新增 `bk_rotation_run`，由备份脚本显式调用已安装的轮转入口；旧上传和分级函数保留 |
+
 ## 2026-11-13：`bk_upload` 带上 rclone 报错原文；`ensure_rclone` 默认最低版本升到 1.76.0
 
 2026-11-12 晚 OneDrive 个人版 `createUploadSession` 分片上传因微软后端 `tempauth` 故障返回 `HTTP 401`，`bk_upload` 原先将 `rclone copy` / `rclone check` 的 stderr 重定向到 `/dev/null`，日志和告警邮件里只看得到「上传失败」，看不出具体原因。

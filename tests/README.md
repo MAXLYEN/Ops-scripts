@@ -17,6 +17,8 @@
 | `opsctl-journal.py` | — | 测试容器内接收 journald 格式消息，供审计断言使用 |
 | `opsctl-dev-server.py` | — | 启动一次性 SSH 联调容器及仅限回环端口的测试跳板 |
 | `backup.bats` | — | 备份包公共函数（`lib/common.sh` 的 `bk_*`）：GFS 分级保留逐档校验与 60 天滚动、各包的档位与 UTC 包名、上传（含 `.sha256`）与按包清理、历史表只导结构（MySQL 与 SQLite）、rootfs 权限属主、解密密码排除、SQLite 在线备份、systemd 单元归类、MySQL 账号 SQL 格式、连不上 MySQL 时重试与告警原文、PostgreSQL 角色与库导出（没配跳过、重试、单库失败）、compose 的 `env_file`、`EXTRA_SNAPSHOT_EXCLUDES`、优先用宝塔自带的 MySQL 客户端、`set -u` 兼容 |
+| `backup-rotation.bats` | — | 新轮转的双盘独立上传、只读接管、配额与永久删除边界、Google `Other` 和面板 4/3 保留 |
+| `fake-rclone.py` | — | 隔离网盘、配额、哈希、上传和删除故障注入 |
 | `live-migrate.bats` | — | 真跑 `migrate/live-migrate` 与 `vault-backup`、`hk-host-backup` 的 `--local-only`（包里只有自己该收的东西、历史表只有结构）：旧机是这台容器（真 crontab、真出加密包），新机由假 ssh 扮演（只读与改防火墙的动作真跑，恢复、验收、停服只记录）；覆盖预检拒绝、演练不动旧机、切换暂停备份任务并停容器、回滚复原、放行名单的增删、DNS 复核 |
 | `restore.bats` | — | 真跑 `migrate/restore-from-backup` 与 `ops/install-backup-cron`：现场打加密包，MySQL、PostgreSQL 换成记录语句的假实现，恢复一律 `--no-start`（PostgreSQL 重启那条用假 docker、假 nginx 走完整启动） |
 | `litellm.bats` | — | 真跑 `backup/litellm-fullbackup`、`ops/litellm-drill`、`ops/verify-backup-pass`（含 `.sha256` 缺失与不符、网盘报不报 sha256 两种情况、面板整机备份目录）：ssh 在本机执行远端命令，docker、rclone、curl 换成假实现，7z 与公共库是真的；假 ssh 能注入握手超时、传到一半断开，验证重试与放弃 |

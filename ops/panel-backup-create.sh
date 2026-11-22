@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ops/panel-backup-create.sh — 照面板上次的设置生成整机备份，加密上传，本机与云端各留最近几份
-# VERSION: 1.3.0
+# VERSION: 1.4.0
+# 1.4.0: 新轮转显式启用后本地留 4 份自动包，待 Google Drive 新包校验成功才推进本地清理。
 # 1.3.0: 本机的包旁边也写一个 .sha256（600），清理旧包时一起删。
 # 1.2.0: 出包后把包改成 600、工作目录去掉组和其他人的权限。宝塔 13.1.0 生成的包是 644（之前是 600），包里有数据库与站点配置。
 # 1.1.0: 本机清理只算本脚本建的「自动备份-」任务，留最近 PANEL_BACKUP_KEEP 份；面板里手动建的备份（包、工作目录、任务记录）一律不动，由人自己处理。已在宝塔 13.1.0 上确认 backup_manager.py 的调用方式与任务字段未变。
@@ -24,7 +25,7 @@ esac
 
 DIR="${PANEL_BACKUP_DIR:-/www/backup/backup_restore}"
 TASKS="$DIR/backup_task.json"
-KEEP="${PANEL_BACKUP_KEEP:-3}"
+if [ "${BACKUP_ROTATION_ENABLED:-0}" = 1 ]; then KEEP=4; else KEEP="${PANEL_BACKUP_KEEP:-3}"; fi
 PANEL="${PANEL_ROOT:-/www/server/panel}"
 MGR="$PANEL/mod/project/backup_restore/backup_manager.py"
 BTPY=/usr/bin/btpython; [ -x "$BTPY" ] || BTPY="$PANEL/pyenv/bin/python3"
@@ -135,6 +136,7 @@ case "${cnt#* }" in
      alert "[面板整机备份部分失败] $(hostname)" "有 ${cnt#* } 项没备份成功，包照样上传：$PKG"$'\n\n'"$(tail -n 30 "$DIR/backup.log" 2>/dev/null)" ;;
 esac
 
+if [ "${BACKUP_ROTATION_ENABLED:-0}" != 1 ]; then
 section "本机自动备份只留最近 $KEEP 份"
 # 只算本脚本建的「自动备份-」任务，按时间戳排，旧的连同工作目录、任务记录一起删；面板里手动建的不动
 old=$(python3 - "$TASKS" "$KEEP" <<'PY'
@@ -161,13 +163,18 @@ else
     rm -f -- "$DIR"/*_"$t"_backup.tar.gz "$DIR"/*_"$t"_backup.tar.gz.sha256 && rm -rf -- "${DIR:?}/${t}_backup" && ok "删掉 $t 的包与工作目录"
   done
 fi
+fi
 
 if [ "$UPLOAD" = 1 ]; then
   section "加密上传（ops/panel-backup-upload）"
   UP="$(dirname "$(readlink -f "$0")")/panel-backup-upload.sh"
   [ -f "$UP" ] || UP=/usr/local/bin/panel-backup-upload.sh
   [ -f "$UP" ] || fail_out "本机没装 panel-backup-upload（opsget -i ops/panel-backup-upload）"
-  bash "$UP" --file "$PKG" --prune "$KEEP" || fail_out "加密上传或云端校验没通过（见上）；包留在本机：$PKG"
+  if [ "${BACKUP_ROTATION_ENABLED:-0}" = 1 ]; then
+    bash "$UP" --file "$PKG" --auto || fail_out "新轮转有网盘未完成（见上）；新包留在本机：$PKG"
+  else
+    bash "$UP" --file "$PKG" --prune "$KEEP" || fail_out "加密上传或云端校验没通过（见上）；包留在本机：$PKG"
+  fi
 else
   log "--no-upload：只在本机生成，不上传"
 fi

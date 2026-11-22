@@ -2,6 +2,15 @@
 
 各文件独立编号。本次按现有头注释建立目录记录；旧注释未标日期的版本保持日期未记载，不补造历史。
 
+## 2026-11-21：五类自动备份接入显式轮转
+
+| 文件 | 原版本 → 当前版本 | 变更 |
+| --- | --- | --- |
+| `vault-backup.sh` | 1.0.1 → 1.1.0 | 显式启用后改用逐盘配额、已验证台账和本地缓冲轮转 |
+| `hk-host-backup.sh` | 1.1.0 → 1.2.0 | 同上；OneDrive 采用 30 天保留上限 |
+| `newapi-fullbackup.sh` | 2.0.1 → 2.1.0 | 显式启用后走统一轮转，未启用保持旧流程 |
+| `litellm-fullbackup.sh` | 2.0.1 → 2.1.0 | 显式启用后走统一轮转，未启用保持旧流程 |
+
 ## 2026-10-18：hk-host 包加宝塔 PostgreSQL
 
 2026-10-17 前置机上线了 Open WebUI（数据在宝塔 PostgreSQL 17 的 openwebui 库，向量用 pgvector），LobeHub 也要用这套 PostgreSQL 和宝塔 Redis；hk-host 包原先只导 MySQL，这些都不在备份里，hk-host-backup 每晚报「compose 项目 /opt/open-webui 的数据没有备份」。

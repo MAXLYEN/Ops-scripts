@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # backup/newapi-fullbackup.sh — 从汇总机拉取 new-api 数据，生成一致性快照并加密上传
-# VERSION: 2.0.1
+# VERSION: 2.1.0
+# 2.1.0: 显式启用新轮转策略时复用公共入口，网盘各自独立处理，本地缓冲在 Google Drive 新包校验后推进。
 # 2.0.1: 上传后的校验连 .sha256 一起比（原先只比包），.sha256 没传完整也算这个网盘没成功。
 # 2.0.0: 按 2026-10 备份重新规划：本机目录 <BACKUP_LOCAL_ROOT>/newapi（默认 /box/backup/newapi），网盘 <BACKUP_CLOUD_ROOT>/newapi（默认 Backups/newapi），不再读 NEWAPI_BAK_DIR / NEWAPI_CLOUD_DIR；分级保留改为全留 3 天 → 每天到 30 天 → 每周到 90 天 → 每月（NEWAPI_KEEP_TIERS 可改）；频率改为每 6 小时（UTC 04:30 起，见 install-backup-cron）。
 # 1.4.0: 历史数据只收表结构：one-api.db 的 quota_data 在落地机的快照副本上清空（NEWAPI_HISTORY_TABLES 可改，生产库不动）；调用明细 logs 是计费对账依据，照留。数据目录里的程序日志 logs/ 不进包。
@@ -410,6 +411,11 @@ log "打包完成并自检通过，体积 ${PKGSIZE} 字节"
 log "已生成 .sha256 旁注文件"
 
 # 上传
+if [ "${BACKUP_ROTATION_ENABLED:-0}" = 1 ]; then
+  UPLOADED="按轮转结果"
+  bk_rotation_run "$ARCHIVE" newapi "$NEWAPI_BAK_DIR" "$RCLONE_REMOTES" \
+    || fail "新轮转：有网盘未完成；已成功的网盘和本机按各自结果处理"
+else
 UPLOADED=0
 for R in $RCLONE_REMOTES; do
   log "上传到 ${R}:${CLOUD_DIR}"
@@ -443,6 +449,7 @@ else
     bk_prune_remote "${R}:${CLOUD_DIR}" newapi "$KEEP_ALL_DAYS" "$KEEP_DAILY_DAYS" "$KEEP_WEEKLY_DAYS" "$CLOUD_KEEP_DAYS"
   done
 fi
+fi
 
-log "汇总：包体 ${PKGSIZE} 字节，成功上传 ${UPLOADED} 处，WARN=${WARN} FAIL=${FAIL}"
+log "汇总：包体 ${PKGSIZE} 字节，上传 ${UPLOADED}，WARN=${WARN} FAIL=${FAIL}"
 finish 0

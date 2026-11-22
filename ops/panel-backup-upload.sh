@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ops/panel-backup-upload.sh — 加密并上传面板生成的整机备份包
-# VERSION: 1.2.0
+# VERSION: 1.3.0
+# 1.3.0: 面板自动任务显式启用新轮转时逐盘检查配额和上传；Google Drive 校验成功后清理本机到 4 份。
 # 1.2.0: 每个上传的包都配 .sha256：--raw 原样上传时也在包旁边补一个；.sha256 传失败或上传后校验对不上（连 .sha256 一起比）都算这个网盘没传成功。恢复说明加上先核对 sha256。
 # 1.1.0: 网盘目录默认改为 <BACKUP_CLOUD_ROOT>/panel（Backups/panel，按 2026-10 备份重新规划；PANEL_BACKUP_REMOTE_PATH 仍可改）；包旁边配一个 .sha256 一起上传，清理时一起删。台账只记文件名，目录整个搬走后照样认。
 # 1.0.5: --prune 只清理本机上传台账里、校验通过的包，不再按名字删掉整个云端目录里的其他文件。
@@ -14,7 +15,7 @@ require_cmd rclone
 
 SRCDIR="${PANEL_BACKUP_DIR:-/www/backup/backup_restore}"
 DEST="${PANEL_BACKUP_REMOTE_PATH:-$(bk_cloud_dir panel)}"
-MODE=upload; RAW=0; PRUNE=0; FILE=""
+MODE=upload; RAW=0; PRUNE=0; FILE=""; AUTO=0
 # 本机上传且校验通过的包，一行「远端<TAB>文件名」，按上传先后排列。
 # --prune 只按它删：云端目录（默认名就叫 AllServer）可能是多台机器共用的，
 # 按目录列表删会连别的服务器的备份一起删掉。
@@ -24,6 +25,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --list)  MODE=list ;;
     --raw)   RAW=1 ;;
+    --auto)  AUTO=1 ;;
     --file)  shift; FILE="${1:?--file 后面要跟路径}" ;;
     --prune) shift; PRUNE="${1:?--prune 后面要跟数量}" ;;
     *) die "未知参数: $1" ;;
@@ -90,6 +92,16 @@ fi
 # 校验和旁注：下载回来先核对它，再输密码解开。--raw 时补在面板的包旁边（panel-backup-create 出包时已写过的照用）
 if [ "$UPDIR" = "$WORK" ] || [ ! -s "$UPFILE.sha256" ]; then
   (cd "$UPDIR" && sha256sum "$NAME" > "$NAME.sha256" && chmod 600 "$NAME.sha256") || die "写不了 .sha256"
+fi
+
+if [ "$AUTO" -eq 1 ] && [ "${BACKUP_ROTATION_ENABLED:-0}" = 1 ]; then
+  [ "$RAW" -eq 0 ] || die "自动轮转拒绝 --raw 明文包"
+  [ "$PRUNE" -eq 0 ] || die "自动轮转不接受手工 --prune"
+  bk_rotation_run "$UPFILE" panel "$SRCDIR" "$RCLONE_REMOTES" \
+    --panel-cloud-path "$DEST" --panel-tasks "$SRCDIR/backup_task.json" \
+    || die "面板自动备份有网盘未完成；各盘结果见上"
+  finish
+  exit $?
 fi
 
 section "上传"

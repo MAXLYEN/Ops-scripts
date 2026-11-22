@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # backup/vault-backup.sh — 只备份 Vaultwarden（库、数据目录、配置），加密上传；每小时一次
-# VERSION: 1.0.1
+# VERSION: 1.1.0
+# 1.1.0: 显式启用新轮转策略时按网盘独立配额、上传、校验和清理；Google Drive 成功后推进本地缓冲。
 # 1.0.1: mysql / mysqldump 优先用宝塔自带、与服务端同版本的客户端（公共库 bk_mysql_bin），不用 PATH 里可能被换成的 MariaDB 客户端。
 # 1.0.0: 首版。由 vw-fullbackup 拆出：系统部分、Komari、SubConverter 归 hk-host-backup，本包只收 Vaultwarden 自己的东西（库只导 event 的结构）。
 #        包名 vault_YYYYMMDD_HHMMSS.7z（UTC），本机 <BACKUP_LOCAL_ROOT>/vault，网盘 <BACKUP_CLOUD_ROOT>/vault，配 .sha256；分级保留见公共库 bk_tiers。
@@ -214,7 +215,9 @@ if [ -n "$LOCAL_ONLY" ]; then
     log "========== 完成（$WARNINGS 条告警）=========="
     exit 0
 fi
-if bk_upload "$ARCHIVE" "$(bk_cloud_dir "$PKG")"; then
+if [ "${BACKUP_ROTATION_ENABLED:-0}" = 1 ]; then
+    bk_rotation_run "$ARCHIVE" "$PKG" "$OUT_DIR" "$RCLONE_REMOTES" || warn "新轮转：有网盘未完成；已成功的网盘和本机按各自结果处理"
+elif bk_upload "$ARCHIVE" "$(bk_cloud_dir "$PKG")"; then
     bk_prune_all "$PKG"
 else
     log "本次有网盘没传成功，跳过清理"

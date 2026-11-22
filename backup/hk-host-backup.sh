@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # backup/hk-host-backup.sh — 前置机整机备份：系统配置、面板、nginx 与证书、ufw、全部 MySQL 账号与业务库（Xboard 等）、
 #                            宝塔 PostgreSQL 的角色与库（Open WebUI 等）、Xboard 目录、Komari、SubConverter、站点；加密上传。每天一次
-# VERSION: 1.1.0
+# VERSION: 1.2.0
+# 1.2.0: 显式启用新轮转策略时按网盘独立配额、上传、校验和清理；Google Drive 成功后推进本地缓冲。
 # 1.1.0: 宝塔 PostgreSQL 进包（公共库 1.5.0 bk_pg：角色与密码哈希、每个库 pg_dump -Fc、配置文件；配了 PG_BIN_DIR 才做，连不上告警不中断）。
 #        compose 用 env_file 引用的文件一起收；EXTRA_SNAPSHOT_EXCLUDES 可排除目录里的缓存。
 # 1.0.1: mysql / mysqldump 优先用宝塔自带的客户端（公共库 bk_mysql_bin）：PATH 里的换成 MariaDB 客户端后找错 socket，2026-10-15 整轮失败。连不上 MySQL 时重试并在告警里带报错原文（公共库 1.4.1）。
@@ -240,7 +241,9 @@ if [ -n "$LOCAL_ONLY" ]; then
     log "========== 完成（$WARNINGS 条告警）=========="
     exit 0
 fi
-if bk_upload "$ARCHIVE" "$(bk_cloud_dir "$PKG")"; then
+if [ "${BACKUP_ROTATION_ENABLED:-0}" = 1 ]; then
+    bk_rotation_run "$ARCHIVE" "$PKG" "$OUT_DIR" "$RCLONE_REMOTES" || warn "新轮转：有网盘未完成；已成功的网盘和本机按各自结果处理"
+elif bk_upload "$ARCHIVE" "$(bk_cloud_dir "$PKG")"; then
     bk_prune_all "$PKG"
 else
     log "本次有网盘没传成功，跳过清理"

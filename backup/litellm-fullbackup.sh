@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # backup/litellm-fullbackup.sh — 从汇总机拉取 LiteLLM 节点的库导出与工作目录，加密上传
-# VERSION: 2.0.1
+# VERSION: 2.1.0
+# 2.1.0: 显式启用新轮转策略时复用公共入口，网盘各自独立处理，本地缓冲在 Google Drive 新包校验后推进。
 # 2.0.1: 上传后的校验连 .sha256 一起比（原先只比包），.sha256 没传完整也算这个网盘没成功。
 # 2.0.0: 按 2026-10 备份重新规划：本机目录 <BACKUP_LOCAL_ROOT>/litellm（默认 /box/backup/litellm），网盘 <BACKUP_CLOUD_ROOT>/litellm（默认 Backups/litellm），不再读 LITELLM_BACKUP_DIR / LITELLM_CLOUD_DIR；频率改为每周（UTC 周日 20:40，见 install-backup-cron），分级保留改为每周一份到 90 天 → 每月（LITELLM_KEEP_TIERS 可改）。
 # 1.2.0: 历史数据只收表结构：pg_dump --exclude-table-data 排除花费明细 SpendLogs、按天用量 Daily*Spend、健康检查、错误与审计日志（LITELLM_HISTORY_TABLES 可改）；key / user / team 的累计花费照导，预算照常生效。
@@ -453,6 +454,11 @@ log "打包完成并自检通过，体积 ${PKGSIZE} 字节"
 ( cd "$LITELLM_BACKUP_DIR" && sha256sum "$(basename "$ARCHIVE")" > "$(basename "$ARCHIVE").sha256" )
 log "已生成 .sha256 旁注文件"
 
+if [ "${BACKUP_ROTATION_ENABLED:-0}" = 1 ]; then
+  UPLOADED="按轮转结果"
+  bk_rotation_run "$ARCHIVE" litellm "$LITELLM_BACKUP_DIR" "$RCLONE_REMOTES" \
+    || fail "新轮转：有网盘未完成；已成功的网盘和本机按各自结果处理"
+else
 UPLOADED=0
 for R in $RCLONE_REMOTES; do
   log "上传到 ${R}:${CLOUD_DIR}"
@@ -486,6 +492,7 @@ else
     bk_prune_remote "${R}:${CLOUD_DIR}" litellm "$KEEP_ALL_DAYS" "$KEEP_DAILY_DAYS" "$KEEP_WEEKLY_DAYS" "$CLOUD_KEEP_DAYS"
   done
 fi
+fi
 
-log "汇总：导出 ${DUMPSIZE} 字节，包体 ${PKGSIZE} 字节，成功上传 ${UPLOADED} 处，WARN=${WARN} FAIL=${FAIL}"
+log "汇总：导出 ${DUMPSIZE} 字节，包体 ${PKGSIZE} 字节，上传 ${UPLOADED}，WARN=${WARN} FAIL=${FAIL}"
 finish 0
