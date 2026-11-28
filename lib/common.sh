@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # lib/common.sh — 提供配置加载、日志、数据库与站点扫描等公共函数
-# VERSION: 1.6.0
+# VERSION: 1.6.1
+# 1.6.1: EXTRA_SNAPSHOT_EXCLUDES 改由 bk_dir 统一处理，对所有收进包的目录生效：原先只管 EXTRA_SNAPSHOT_PATHS 循环里的目录，内置先收的 /etc/ufw、站点根（WWWROOT）等写了排除也照收。通配原样交给 find；只在确有匹配时记进 rootfs-skipped，同一行只记一次。
 # 1.6.0: 新增显式启用的自动备份轮转入口，由 backup-rotate 按网盘串行处理配额、已验证包、上传和本地缓冲。
 # 1.5.2: bk_upload 上传或校验失败时在告警里带上 rclone 的最后一行报错原文（原先重定向到 /dev/null，日志只剩「上传失败」看不出是 401 还是配额满）；ensure_rclone 默认最低版本 RCLONE_MIN_VERSION 从 1.75.0 升到 1.76.0。
 # 1.5.1: OPS_COMMON_VERSION 跟上头部版本（1.4.1、1.5.0 两次升级都没改它，一直停在 1.4.0）；tests/lint.sh 从此检查两者一致。函数行为不变。
@@ -22,7 +23,7 @@ set -o pipefail
 
 OPS_ENV_FILE="${OPS_ENV_FILE:-/etc/ops-scripts/env.conf}"
 # shellcheck disable=SC2034  # 供调用方查询公共库版本
-OPS_COMMON_VERSION="1.6.0"
+OPS_COMMON_VERSION="1.6.1"
 
 # ── 输出 ────────────────────────────────────────────────────
 # 时间戳在调用时计算，不用启动时冻结的变量 —— 否则长任务的日志
@@ -377,7 +378,11 @@ bk_init() {  # bk_init <包根目录>
   return 0
 }
 
-bk_skip() { printf '%s\t%s\n' "$1" "$2" >> "$BK_SKIPPED"; }  # bk_skip <路径> <原因>
+# bk_skip <路径> <原因> —— 同一行只记一次（同一目录可能被内置项和 EXTRA_SNAPSHOT_PATHS 各收一遍）
+bk_skip() {
+  grep -qxF -- "$1"$'\t'"$2" "$BK_SKIPPED" 2>/dev/null && return 0
+  printf '%s\t%s\n' "$1" "$2" >> "$BK_SKIPPED"
+}
 
 # bk_opt <路径> —— 可有可无的系统项：不存在就算了，存在按目录或文件收
 bk_opt() {
@@ -458,6 +463,18 @@ bk_dir() {
   done
   for x in "${BK_SECRETS[@]+"${BK_SECRETS[@]}"}" "${BK_OUTDIRS[@]+"${BK_OUTDIRS[@]}"}"; do
     case "$x" in "$p"/*) prune+=(-o -path "$x") ;; esac
+  done
+  # EXTRA_SNAPSHOT_EXCLUDES 对收进包的每个目录都生效（内置的 /etc/ufw、站点根等也算），
+  # 不只 EXTRA_SNAPSHOT_PATHS 里的。读成数组不做路径展开：通配原样交给 find -path
+  local -a exs=()
+  IFS=$' \t\n' read -r -d '' -a exs <<< "${EXTRA_SNAPSHOT_EXCLUDES:-}" || true
+  for x in "${exs[@]+"${exs[@]}"}"; do
+    x=${x%/}
+    case "$x" in
+      "$p"/*)
+        prune+=(-o -path "$x")
+        compgen -G "$x" >/dev/null && bk_skip "$x" "EXTRA_SNAPSHOT_EXCLUDES 排除" ;;
+    esac
   done
   # 被排除的解密密码记一笔，便于核对「为什么还原后少了它」
   for x in "${BK_SECRETS[@]+"${BK_SECRETS[@]}"}"; do
@@ -673,21 +690,11 @@ bk_system() {
     rm -f "$BK_ROOT/system/crontab.txt"; log "  i root 没有 crontab"
   fi
   # 配置里额外列出的路径：EXTRA_SNAPSHOT_PATHS 可缺，CRITICAL_FILES 缺了告警。
-  # 目录里不要的子路径写进 EXTRA_SNAPSHOT_EXCLUDES（完整路径，可带通配，如 /opt/app/data/cache）
-  local -a ex
-  local x
+  # 目录里不要的子路径写进 EXTRA_SNAPSHOT_EXCLUDES（完整路径，可带通配，如 /opt/app/data/cache），
+  # 由 bk_dir 统一处理，对上面内置收的目录同样生效
   for p in ${EXTRA_SNAPSHOT_PATHS:-}; do
     case "$p" in /usr/local/bin|/usr/local/bin/) continue ;; esac  # 已按单个文件收过
-    p=${p%/}
-    if [ -d "$p" ] && [ ! -L "$p" ]; then
-      ex=()
-      for x in ${EXTRA_SNAPSHOT_EXCLUDES:-}; do
-        case "$x" in "$p"/*) ex+=("$x"); bk_skip "$x" "EXTRA_SNAPSHOT_EXCLUDES 排除" ;; esac
-      done
-      bk_dir "$p" "${ex[@]+"${ex[@]}"}"
-    else
-      bk_opt "$p"
-    fi
+    bk_opt "${p%/}"
   done
   for p in ${CRITICAL_FILES:-}; do
     if [ -e "$p" ]; then bk_opt "$p"; else warn "CRITICAL_FILES 里的 $p 不存在"; fi

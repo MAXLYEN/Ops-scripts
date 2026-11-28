@@ -764,6 +764,46 @@ $T/app/opt.env" ]
   rm -rf /opt/bk-ex
 }
 
+@test "EXTRA_SNAPSHOT_EXCLUDES：内置收的目录（/etc/ufw、WWWROOT）里的排除项同样生效，通配可用，同一项只记一次" {
+  local had_ufw=0; [ -d /etc/ufw ] && had_ufw=1
+  mkdir -p /etc/ufw/btsh /etc/ufw/bk-geo.d "$T/www/site/updates" "$T/www/site/public"
+  echo ip > /etc/ufw/btsh/cn.ipset; echo g > /etc/ufw/bk-geo.d/a; echo r > /etc/ufw/user.rules
+  echo zip > "$T/www/site/updates/app-1.zip"; echo i > "$T/www/site/public/index.html"
+  WWWROOT="$T/www"
+  # /etc/ufw 同时在 EXTRA_SNAPSHOT_PATHS 里（模板默认就是这样），会被收两遍
+  EXTRA_SNAPSHOT_PATHS="/etc/ufw" EXTRA_SNAPSHOT_EXCLUDES="/etc/ufw/btsh/ /etc/ufw/bk-geo* $T/www/site/updates /nowhere/x"
+  bk_init "$T/pkg"
+  run bk_system
+  # 要的照收
+  [ -f "$T/pkg/rootfs/etc/ufw/user.rules" ]
+  [ -f "$T/pkg/rootfs$T/www/site/public/index.html" ]
+  # 排除的不进包：内置收的 /etc/ufw、站点根，带通配的也算
+  [ ! -e "$T/pkg/rootfs/etc/ufw/btsh" ]
+  [ ! -e "$T/pkg/rootfs/etc/ufw/bk-geo.d" ]
+  [ ! -e "$T/pkg/rootfs$T/www/site/updates" ]
+  # 记进未进包清单，各一行
+  [ "$(grep -cP '^/etc/ufw/btsh\tEXTRA_SNAPSHOT_EXCLUDES' "$T/pkg/system/rootfs-skipped.txt")" -eq 1 ]
+  [ "$(grep -cF "$T/www/site/updates" "$T/pkg/system/rootfs-skipped.txt")" -eq 1 ]
+  grep -qF '/etc/ufw/bk-geo*' "$T/pkg/system/rootfs-skipped.txt"
+  # 不在任何收集目录下的排除项：不记、不告警
+  [ -z "$(grep -F '/nowhere/x' "$T/pkg/system/rootfs-skipped.txt")" ]
+  [ -z "$(grep -F '目录复制异常' "$WARN_LOG")" ]
+  rm -rf /etc/ufw/btsh /etc/ufw/bk-geo.d /etc/ufw/user.rules
+  [ "$had_ufw" -eq 1 ] || rm -rf /etc/ufw
+}
+
+@test "EXTRA_SNAPSHOT_EXCLUDES：脚本直接 bk_dir 收的服务目录里也生效，排除项不存在时不记" {
+  mkdir -p "$T/app/cache" "$T/app/conf"
+  echo c > "$T/app/cache/big.bin"; echo k > "$T/app/conf/app.conf"
+  EXTRA_SNAPSHOT_EXCLUDES="$T/app/cache $T/app/gone"
+  bk_init "$T/pkg"
+  bk_dir "$T/app"
+  [ -f "$T/pkg/rootfs$T/app/conf/app.conf" ]
+  [ ! -e "$T/pkg/rootfs$T/app/cache" ]
+  grep -qF "$T/app/cache" "$T/pkg/system/rootfs-skipped.txt"
+  [ -z "$(grep -F "$T/app/gone" "$T/pkg/system/rootfs-skipped.txt")" ]
+}
+
 @test "logind 的 drop-in（RemoveIPC=no）进包" {
   mkdir -p /etc/systemd/logind.conf.d
   printf '[Login]\nRemoveIPC=no\n' > /etc/systemd/logind.conf.d/10-postgres-removeipc.conf
