@@ -2,6 +2,12 @@
 
 各文件独立编号。本次按现有头注释建立目录记录；旧注释未标日期的版本保持日期未记载，不补造历史。
 
+## 2026-12-20：外部网络不存在时不启动，列进手动步骤
+
+| 文件 | 原版本 → 当前版本 | 变更 |
+| --- | --- | --- |
+| `restore-from-backup.sh` | 2.1.0 → 2.1.1 | 起容器前用 `docker compose config` 查外部网络，本机没有就等其余项目起完再看一次，还没有才跳过该项目并列进手动步骤，不自动建网络，也不记告警（原先 `up` 失败报「启动失败」：恢复本身会继续，但告警让退出码变成 1，一键迁移会因此中止）；上级目录整个替换时，先停掉里面在跑的 compose 项目 |
+
 ## 2026-10-18：恢复宝塔 PostgreSQL
 
 2026-10-17 前置机上线了 Open WebUI（数据在宝塔 PostgreSQL 17 的 openwebui 库，向量用 pgvector），LobeHub 也要用这套 PostgreSQL 和宝塔 Redis；hk-host 包原先只导 MySQL，这些都不在备份里，hk-host-backup 每晚报「compose 项目 /opt/open-webui 的数据没有备份」。

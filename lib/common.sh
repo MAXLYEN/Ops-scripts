@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # lib/common.sh — 提供配置加载、日志、数据库与站点扫描等公共函数
-# VERSION: 1.6.1
+# VERSION: 1.6.2
+# 1.6.2: bk_compose_projects 认「上级目录整个进包」：EXTRA_SNAPSHOT_PATHS 登记上级目录（如 /opt/apps）时，下面的 compose 项目原先都误报「数据没有备份」，也不记 compose-project。只认清单里 kind=dir 的上级，且项目目录确实在 rootfs 里（被 EXTRA_SNAPSHOT_EXCLUDES 排除的、只是软链接的仍告警）。
 # 1.6.1: EXTRA_SNAPSHOT_EXCLUDES 改由 bk_dir 统一处理，对所有收进包的目录生效：原先只管 EXTRA_SNAPSHOT_PATHS 循环里的目录，内置先收的 /etc/ufw、站点根（WWWROOT）等写了排除也照收。通配原样交给 find；只在确有匹配时记进 rootfs-skipped，同一行只记一次。
 # 1.6.0: 新增显式启用的自动备份轮转入口，由 backup-rotate 按网盘串行处理配额、已验证包、上传和本地缓冲。
 # 1.5.2: bk_upload 上传或校验失败时在告警里带上 rclone 的最后一行报错原文（原先重定向到 /dev/null，日志只剩「上传失败」看不出是 401 还是配额满）；ensure_rclone 默认最低版本 RCLONE_MIN_VERSION 从 1.75.0 升到 1.76.0。
@@ -23,7 +24,7 @@ set -o pipefail
 
 OPS_ENV_FILE="${OPS_ENV_FILE:-/etc/ops-scripts/env.conf}"
 # shellcheck disable=SC2034  # 供调用方查询公共库版本
-OPS_COMMON_VERSION="1.6.1"
+OPS_COMMON_VERSION="1.6.2"
 
 # ── 输出 ────────────────────────────────────────────────────
 # 时间戳在调用时计算，不用启动时冻结的变量 —— 否则长任务的日志
@@ -741,8 +742,16 @@ bk_images() {
   done
 }
 
+# bk_in_packed_dir <目录> —— 它的某个上级目录是不是整个进了包，而且它自己确实在里面。
+# 只认 kind=dir 的行，按 / 边界比（/opt/app 不算 /opt/apps/x 的上级）。再看 rootfs 里的实际内容：
+# 被排除的不在；经软链接指到别处的，包里只有链接、没有数据，也不算
+bk_in_packed_dir() {
+  awk -F'\t' -v d="$1" '$4=="dir" && index(d, $1"/")==1 {f=1} END {exit !f}' "$BK_MANIFEST" || return 1
+  [ -d "$BK_ROOT/rootfs$1" ] && [ "$(realpath "$BK_ROOT/rootfs$1")" = "$(realpath "$BK_ROOT/rootfs")$1" ]
+}
+
 # bk_compose_projects —— 按容器标签找出 compose 项目：compose 文件与 .env 进 rootfs，
-# 数据已被收进包（清单里有该目录或其下的路径）的才记 compose-project（还原时自动启动）。
+# 数据已被收进包（清单里有该目录或其下的路径，或上级目录整个进了包）的才记 compose-project（还原时自动启动）。
 # 数据没收的不自动启动，并告警：空数据起一个有状态服务比不起更糟。
 # 确实无状态、不需要备份的容器，写进 BACKUP_IGNORE_CONTAINERS。
 bk_compose_projects() {
@@ -761,6 +770,7 @@ bk_compose_projects() {
     # 先判断数据有没有进包，再收 compose 文件 —— 否则刚收的 compose 文件自己就算「已覆盖」
     covered=0
     awk -F'\t' -v d="$dir" '$1==d || index($1, d"/")==1 {f=1} END {exit !f}' "$BK_MANIFEST" && covered=1
+    [ "$covered" -eq 1 ] || { bk_in_packed_dir "$dir" && covered=1; }
     for f in ${files//,/ } "$dir/.env" $(bk_compose_env_files "$dir" ${files//,/ }); do
       [ -f "$f" ] && ! bk_has_row "$f" && bk_file "$f"
     done

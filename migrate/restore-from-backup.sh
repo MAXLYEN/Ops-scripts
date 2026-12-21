@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # migrate/restore-from-backup.sh — 原机已不在时，用每日加密备份包把新机恢复成原样
-# VERSION: 2.1.0
+# VERSION: 2.1.1
+# 2.1.1: compose 项目要用的外部网络（external: true）本机没有时，等其余项目起完再看一次（可能是它们建的），还没有就不启动、列进手动步骤并写明缺哪个，其余照常恢复，不记告警（有告警会退出 1，一键迁移就中止了）；网络不自动建（包里没有它的参数，--internal 建漏了容器就能出外网）。原先是 up 失败、只报「启动失败」。上级目录整个替换时，也先停掉里面在跑的 compose 项目。
 # 2.1.0: 恢复宝塔 PostgreSQL（hk-host 1.1.0 起的包）：先导角色（pg-globals，新机的 postgres 不动），再按原属主、编码、排序规则建库并 pg_restore（pg-db），导完重放库本身的权限与设置（<库>.props.sql：如 REVOKE CONNECT FROM PUBLIC），库里要的扩展（pgvector）本机没装就在动手前停下；配置（pg-conf）等本机装好 PostgreSQL（数据目录有 PG_VERSION）才放回，放完用 PG_RESTART_CMD（默认 /etc/init.d/pgsql restart）重启；ufw 放行容器网段访问 PostgreSQL 端口。PostgreSQL 没装时这些列进手动步骤，其余照常恢复。宝塔 Redis 的目录（REDIS_DIR，默认 /www/server/redis）里的文件等本机装好 Redis（有 REDIS_SERVER_BIN）才放，没装就列进手动步骤；放回后提示重启 Redis；放回 logind drop-in 时提示重启 systemd-logind。演练 teardown 删掉建出来的 PostgreSQL 库与角色。
 # 2.0.2: 宝塔自带的 MySQL 客户端（/www/server/mysql/bin）放到 PATH 最前，原先只在 PATH 里没有 mysql 时才加：PATH 里的可能是 MariaDB 客户端，找错 socket 就会误判「连不上 MySQL」。
 # 2.0.1: 包旁边没有 .sha256 从提示改为告警（所有备份包都配 .sha256，缺了说明下载漏了或包不完整），恢复照常继续，完整性仍有 7z 的 CRC 兜底。从网盘取包时没取到 .sha256 也告警。
@@ -1230,6 +1231,10 @@ stop_touched_projects() {  # 要改动的数据在一个正在跑的项目里：
         PLACE:file|PLACE:dir|PLACE:sqlite|CONFLICT:file|CONFLICT:dir|CONFLICT:sqlite)
           [[ ${IT_DST[n]} == "$d" || ${IT_DST[n]} == "$d"/* ]] && touched=1 ;;
       esac
+      # 项目随上级目录整个进包（EXTRA_SNAPSHOT_PATHS 登记的是上级）：换上级目录就是换它的数据
+      case "${PL_ACT[n]}:${IT_KIND[n]}" in
+        PLACE:dir|CONFLICT:dir|REPLACE:dir) [[ $d == "${IT_DST[n]}"/* ]] && touched=1 ;;
+      esac
     done
     [ "$touched" = 1 ] || continue
     if [ -n "$(cd "$d" && docker compose ps -q --status running 2>/dev/null)" ]; then
@@ -1659,8 +1664,31 @@ egress_guard() {  # 起容器前：--drill / --no-egress 加上；加不上就�
 REPORT_UNITS="komari-agent.service"
 reports_as_original() { case " $REPORT_UNITS " in *" $1 "*) return 0 ;; esac; return 1; }
 
+# 项目用到、本机却没有的外部网络（compose 里 external: true），空格分隔。
+# 让 compose 自己解析（名字可能来自变量或 name:）；解析不了就当没有，交给 up 报错
+missing_networks() {  # missing_networks <项目目录>
+  local net
+  command -v docker >/dev/null 2>&1 || return 0
+  (cd "$1" && docker compose config --format json 2>/dev/null) | python3 -c '
+import json, sys
+try: nets = json.load(sys.stdin).get("networks") or {}
+except ValueError: sys.exit()
+for k, v in nets.items():
+    if v and v.get("external"): print(v.get("name") or k)' \
+    | while IFS= read -r net; do
+        docker network inspect "$net" >/dev/null 2>&1 </dev/null || printf '%s ' "$net"
+      done
+}
+
+start_project() {  # start_project <项目目录>
+  log "$1：拉取锁定版本的镜像并启动"
+  (cd "$1" && docker compose pull -q && docker compose up -d) || { warn "$1 启动失败"; return 0; }
+  post_start "$1"
+}
+
 start_all() {
   local n d un
+  local -a later=()
   section "启动"
   if [ "$NOSTART" = 1 ]; then log "--no-start：以下命令没有执行"; else ensure_docker; fi
   if [ "$NOSTART" = 0 ] && touched_under /etc/docker/daemon.json; then
@@ -1690,9 +1718,17 @@ start_all() {
       continue
     fi
     if [ "$NOSTART" = 1 ]; then printf '    cd %s && docker compose pull && docker compose up -d\n' "$d"; continue; fi
-    log "$d：拉取锁定版本的镜像并启动"
-    (cd "$d" && docker compose pull -q && docker compose up -d) || { warn "$d 启动失败"; continue; }
-    post_start "$d"
+    # 外部网络可能是另一个 compose 项目建的：缺网络的先放一放，等其余项目起完再看
+    [ -z "$(missing_networks "$d")" ] || { later+=("$d"); continue; }
+    start_project "$d"
+  done
+  for d in "${later[@]+"${later[@]}"}"; do
+    un=$(missing_networks "$d"); un=${un% }
+    [ -n "$un" ] || { start_project "$d"; continue; }
+    # 不记告警：有告警就退出 1，一键迁移会在原机已停写时中止。列进手动步骤，逐站对比也会照出没起来的站
+    log "! $d：本机没有它要用的外部网络 $un，不启动（见最后的手动步骤）"
+    manual "照原机的参数建好外部网络 $un，再启动：cd $d && docker compose pull && docker compose up -d" \
+           "包里没有这个网络的参数，不自动建：原机上若是 --internal，建漏了容器就能出外网。有自己安装脚本的项目，用它的安装脚本恢复"
   done
   for n in "${!IT_KIND[@]}"; do
     [ "${IT_KIND[n]}" = systemd-unit ] || continue

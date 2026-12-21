@@ -747,6 +747,64 @@ $T/app/opt.env" ]
   grep -q "compose 项目 $T/app（容器 app-web-1）的数据没有备份" "$WARN_LOG"   # 只收了配置，数据目录没收照样告警
 }
 
+# 假 docker：每个参数是一个项目目录，容器名取目录名，compose 文件是 <目录>/compose.yaml
+fake_compose_docker() {
+  mkdir -p "$T/bin"
+  { echo '#!/bin/bash'
+    echo 'c=${!#}'
+    echo 'case "$*" in'
+    echo "  'ps -a'*) printf '%s\n' $(for d in "$@"; do printf '%s ' "${d##*/}"; done);;"
+    echo '  *working_dir*|*config_files*) case "$c" in'
+    for d in "$@"; do echo "    ${d##*/}) p=$d ;;"; done
+    echo '    esac'
+    echo '    case "$*" in *config_files*) p=$p/compose.yaml ;; esac; echo "$p" ;;'
+    echo 'esac; exit 0'
+  } > "$T/bin/docker"
+  chmod +x "$T/bin/docker"
+  PATH="$T/bin:$PATH"
+}
+
+@test "compose 项目：上级目录整个进包就算有备份，不告警，记 compose-project" {
+  for p in a b; do
+    mkdir -p "$T/apps/$p/data"; echo 'services: {}' > "$T/apps/$p/compose.yaml"; echo d > "$T/apps/$p/data/x"
+  done
+  fake_compose_docker "$T/apps/a" "$T/apps/b"
+  bk_init "$T/pkg"
+  bk_dir "$T/apps"
+  bk_compose_projects
+  grep -qxP "$T/apps/a\t-\t-\tcompose-project" "$T/pkg/restore-manifest.tsv"
+  grep -qxP "$T/apps/b\t-\t-\tcompose-project" "$T/pkg/restore-manifest.tsv"
+  [ -f "$T/pkg/rootfs$T/apps/a/data/x" ]
+  [ -z "$(grep -F '数据没有备份' "$WARN_LOG")" ]
+}
+
+@test "compose 项目：同名前缀的目录、只有 file 行的上级都不算有备份，照样告警" {
+  mkdir -p "$T/app" "$T/apps/x"; echo k > "$T/app/k"; echo 'services: {}' > "$T/apps/x/compose.yaml"
+  fake_compose_docker "$T/apps/x"
+  bk_init "$T/pkg"
+  bk_dir "$T/app"                                   # /…/app 不是 /…/apps/x 的上级
+  bk_row "$T/apps" 755 root:root file               # 是上级，但不是整个目录进包
+  mkdir -p "$T/pkg/rootfs$T/apps/x"                 # rootfs 里有这个目录，也不能只凭它就算
+  bk_compose_projects
+  grep -qF "compose 项目 $T/apps/x（容器 x）的数据没有备份" "$WARN_LOG"
+  [ -z "$(grep -P '\tcompose-project$' "$T/pkg/restore-manifest.tsv")" ]
+}
+
+@test "compose 项目：上级进了包但自己被 EXTRA_SNAPSHOT_EXCLUDES 排除，或只是软链接，照样告警" {
+  mkdir -p "$T/apps/ok" "$T/apps/out" "$T/apps/grp/deep" "$T/elsewhere"
+  for p in apps/ok apps/out apps/grp/deep elsewhere; do echo 'services: {}' > "$T/$p/compose.yaml"; done
+  ln -s "$T/elsewhere" "$T/apps/lnk"
+  EXTRA_SNAPSHOT_EXCLUDES="$T/apps/out $T/apps/grp"      # 排除项目自己；排除它的上级
+  fake_compose_docker "$T/apps/ok" "$T/apps/out" "$T/apps/grp/deep" "$T/apps/lnk"
+  bk_init "$T/pkg"
+  bk_dir "$T/apps"
+  run bk_compose_projects
+  grep -qF "compose 项目 $T/apps/out（" "$WARN_LOG"
+  grep -qF "compose 项目 $T/apps/grp/deep（" "$WARN_LOG"
+  grep -qF "compose 项目 $T/apps/lnk（" "$WARN_LOG"
+  [ "$(grep -P '\tcompose-project$' "$T/pkg/restore-manifest.tsv" | cut -f1)" = "$T/apps/ok" ]
+}
+
 @test "EXTRA_SNAPSHOT_EXCLUDES：EXTRA_SNAPSHOT_PATHS 里的目录排除缓存与旧副本（可带通配），记进未进包清单" {
   mkdir -p /opt/bk-ex/data/cache /opt/bk-ex/data/uploads /opt/bk-ex/data.sqlite-20261017T165832Z
   echo big > /opt/bk-ex/data/cache/model.bin; echo f > /opt/bk-ex/data/uploads/a.pdf

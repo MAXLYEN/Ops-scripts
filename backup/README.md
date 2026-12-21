@@ -94,7 +94,7 @@ hk-host 与 vault 的 7z 里是 `payload.tar.gz`（保留属主与权限，7z �
 | `systemd-unit` | `/etc/systemd/system/<单元>`，内容在 `rootfs/<path>` | 放回后 `daemon-reload` 与 `enable --now`（原机上已启用的才记这一类；未启用的记 `file`） |
 | `mysql-db` | 包内相对路径 `db/<库名>.sql[.gz]`，库名取自文件名 | 建库并导入 |
 | `mysql-user` | 包内相对路径 `db/mysql-users.sql` | 执行 |
-| `compose-project` | 项目目录的绝对路径；compose 文件另有 `file` 行 | 按 `images.tsv` 的 digest 拉镜像后启动 |
+| `compose-project` | 项目目录的绝对路径；compose 文件另有 `file` 行 | 按 `images.tsv` 的 digest 拉镜像后启动；要用的外部网络本机没有时不启动，列进手动步骤 |
 | `crontab` | 包内相对路径 `system/crontab.txt` | `crontab` 导入 |
 
 new-api 包只新增 `images.tsv`，没有 rootfs 与还原清单（见下节「不在包里」）。
@@ -126,7 +126,7 @@ LiteLLM 包（`litellm_YYYYMMDD_HHMMSS.7z`，不套 `payload.tar.gz`）也没有
 | nginx 与证书 | nginx 主配置目录（按 `nginx -V` 的 conf-path）、面板整个 `vhost/`（nginx、proxy、rewrite、extension、well-known、cert、ssl）、`/root/.acme.sh`、`/etc/letsencrypt` | 旧版只收 `vhost/nginx/*.conf`，反向代理、rewrite、LLM 白名单都会丢，且 `nginx -t` 过不了 |
 | 面板 | 面板的 `config/`、`data/`（其中的 SQLite 库走在线备份；监控历史 `system.db` 只收表结构，漏洞扫描库 `warning/` 与 GeoLite2 国家库不收，面板会重新生成或下载）、`ssl/`、计划任务脚本目录 `PANEL_CRON_DIR`、`WWWROOT` | 站点记录、续期记录、crontab 调用的脚本体都在这里。**整体放回这条路尚未在真机验证** |
 | MySQL | 全部非系统账号（带密码哈希）与授权；除跳过项外的全部业务库 | 用 `MYSQL_DEFAULTS_FILE` 的 root 凭据；没配或连不上时告警 |
-| 容器 | 每个容器的镜像 digest；compose 项目的 compose 文件与 `.env` | 数据已进包的项目才记 `compose-project`（还原时自动启动）；数据没进包的告警 |
+| 容器 | 每个容器的镜像 digest；compose 项目的 compose 文件与 `.env` | 数据已进包的项目（含上级目录整个进包的）才记 `compose-project`（还原时自动启动）；数据没进包的告警 |
 | cron | root 的 crontab | |
 | 额外路径 | `EXTRA_SNAPSHOT_PATHS`、`CRITICAL_FILES` 里的每一项 | `CRITICAL_FILES` 缺了告警 |
 

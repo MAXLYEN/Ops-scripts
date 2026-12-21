@@ -20,7 +20,7 @@ setup() {
   reset_host
   rm -rf "$R" "$FDB" /tmp/pkgsrc /tmp/pkgs /root/ops-backups /root/.ssh /root/.ssh.bak.* /root/.my.cnf* /root/deploy \
          /usr/local/sbin/ops-drill-egress /etc/systemd/system/ops-drill-egress.service /tmp/ipt.rules \
-         /tmp/docker.calls /tmp/docker.down-fails /tmp/nginx.calls /tmp/fakepg
+         /tmp/docker.calls /tmp/docker.down-fails /tmp/docker.ext /tmp/docker.nets /tmp/docker.creates /tmp/docker.running /tmp/nginx.calls /tmp/fakepg
   mkdir -p /tmp/pkgs "$R/vhost"
   printf 'correct-horse-battery-staple-01\n' > "$PASSF"; chmod 600 "$PASSF"
   touch /root/.my.cnf
@@ -442,6 +442,79 @@ fake_nginx() {  # 假 nginx：调用记进 /tmp/nginx.calls，-t 总是通过
   grep -qx 'nginx -s reload' /tmp/nginx.calls
   has "nginx 已重载"
   grep -qx "$R/opt/app|compose up -d" /tmp/docker.calls
+}
+
+# 假 docker，带外部网络：compose config 报 /tmp/docker.ext 里的网络；存在的网络列在 /tmp/docker.nets；
+# up 时缺网络就失败（和真的一样），/tmp/docker.creates 里的「目录|网络」表示这个项目 up 会建出该网络；
+# ps 按 /tmp/docker.running 里的目录报在跑
+fake_docker_net() {
+  : > /tmp/docker.nets; : > /tmp/docker.creates; : > /tmp/docker.running
+  cat > /usr/local/bin/docker <<'SH'
+#!/usr/bin/env bash
+echo "$PWD|$*" >> /tmp/docker.calls
+ext=$(sed -n "s#^$PWD|##p" /tmp/docker.ext)
+case "$*" in
+  "compose config --format json")
+    if [ -n "$ext" ]; then printf '{"networks":{"n":{"name":"%s","external":true},"own":{"name":"p_own"}}}\n' "$ext"
+    else echo '{"networks":{"own":{"name":"p_own"}}}'; fi ;;
+  "network inspect "*) grep -qxF -- "$3" /tmp/docker.nets ;;
+  "compose up -d")
+    [ -z "$ext" ] || grep -qxF -- "$ext" /tmp/docker.nets || exit 1
+    sed -n "s#^$PWD|##p" /tmp/docker.creates >> /tmp/docker.nets ;;
+  "compose ps -q --status running") grep -qxF -- "$PWD" /tmp/docker.running && echo c1 ;;
+esac
+exit
+SH
+  chmod 755 /usr/local/bin/docker
+}
+# 在 make_v2 的包里加一个项目 $R/opt/aaa（排在 app 前面启动），随上级目录 $R/opt 整个进包
+v2_parent() {
+  local s=/tmp/pkgsrc/v2 h; h=$(printf 'a%.0s' $(seq 64))
+  make_v2
+  mkdir -p "$s/rootfs$R/opt/aaa"
+  printf 'services:\n  a:\n    image: nginx@sha256:%s\n' "$h" > "$s/rootfs$R/opt/aaa/compose.yaml"
+  sed -i "s#^$R/opt/app\t755.*#$R/opt\t755\troot:root\tdir\n$R/opt/aaa/compose.yaml\t644\troot:root\tfile\n$R/opt/aaa\t-\t-\tcompose-project#" "$s/restore-manifest.tsv"
+  rm -f "$V2" "$V2.sha256"; seal "$s" "$V2" tar
+}
+
+@test "外部网络本机没有：不启动那个项目、列进手动步骤，不建网络，其余照常启动，退出码不受影响" {
+  fake_docker_net; fake_nginx
+  v2_parent; v2_local
+  echo "$R/opt/aaa|blocks" > /tmp/docker.ext
+  restore restore "$V2"
+  has "本机没有它要用的外部网络 blocks"
+  has "照原机的参数建好外部网络 blocks，再启动：cd $R/opt/aaa && docker compose pull && docker compose up -d"
+  lacks "$R/opt/aaa 启动失败"
+  grep -qx "$R/opt/app|compose up -d" /tmp/docker.calls
+  [ "$(grep -c "^$R/opt/aaa|compose up -d$" /tmp/docker.calls)" = 0 ]
+  [ "$(grep -c 'network create' /tmp/docker.calls)" = 0 ]
+  none '^  - .*外部网络' "$output"    # 不进收尾的告警清单（有告警就退出 1，一键迁移会中止）
+  # 建好网络再重跑：起来了，手动步骤里不再有它
+  echo blocks > /tmp/docker.nets
+  restore restore "$V2"
+  grep -qx "$R/opt/aaa|compose up -d" /tmp/docker.calls
+  lacks "照原机的参数建好外部网络"
+}
+
+@test "外部网络由另一个 compose 项目建：等它起来再启动依赖它的项目" {
+  fake_docker_net; fake_nginx
+  v2_parent; v2_local
+  echo "$R/opt/aaa|login" > /tmp/docker.ext
+  echo "$R/opt/app|login" > /tmp/docker.creates
+  restore restore "$V2"
+  [ "$(grep 'compose up -d$' /tmp/docker.calls | tr '\n' ' ')" = "$R/opt/app|compose up -d $R/opt/aaa|compose up -d " ]
+  lacks "照原机的参数建好外部网络"
+}
+
+@test "上级目录整个替换时，先停掉里面在跑的 compose 项目" {
+  fake_docker_net; fake_nginx; : > /tmp/docker.ext
+  v2_parent; v2_local
+  mkdir -p "$R/opt/aaa"; echo old > "$R/opt/aaa/old"
+  cp "/tmp/pkgsrc/v2/rootfs$R/opt/aaa/compose.yaml" "$R/opt/aaa/"      # compose 文件与包里相同：只有上级目录要换
+  echo "$R/opt/aaa" > /tmp/docker.running
+  OPS_YES=1 restore restore "$V2" --force
+  grep -qx "$R/opt/aaa|compose stop" /tmp/docker.calls
+  [ ! -e "$R/opt/aaa/old" ]
 }
 
 @test "Komari 指标库不进包：恢复时建空库、恢复它的账号；teardown 一并删掉；没有这个账号就不建库" {
