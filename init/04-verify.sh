@@ -1,6 +1,7 @@
 #!/bin/bash
 # init/04-verify.sh — 重启后只读检查系统配置是否持久生效
-# VERSION: 1.1.1
+# VERSION: 1.1.2
+# 1.1.2: fstab 校验把「systemd still uses the old version」（改了 fstab 还没 daemon-reload）归为无害，与 01、02 一致。
 # 1.1.1: 统一注释与目录文档，执行逻辑未变。
 # 用法: 重启后执行；容器和数据库另用 migrate/08-post-start-check 验收。
 
@@ -27,6 +28,8 @@ fstab_verify() {
       # findmnt 不理解 swap 语义，总把 swapfile 报成「非 bind 挂载源是普通文件」
       if (msg ~ /non-bind mount source/ && msg ~ /swap|swapfile/) harmless = 1
       if (target == "none" && msg ~ /non-bind mount source/) harmless = 1
+      # 改完 fstab、systemd 还没 daemon-reload 时 findmnt 会提醒一句，不是挂载错误
+      if (msg ~ /systemd still uses the old version/) harmless = 1
       if (harmless) { hn++; hlist = hlist "\n      " target ": " msg }
       else          { rn++; rlist = rlist "\n      " target ": " msg }
     }

@@ -2,6 +2,16 @@
 
 本目录各脚本独立编号。下列历史版本来自原脚本头注释；原注释未记录日期，因此不补造日期。
 
+## 2026-12-26：写完 fstab 先 daemon-reload 再校验
+
+Debian 12 新机实测：01、02 写入 fstab 后、`systemctl daemon-reload` 之前跑 `findmnt --verify`，会多报一句 `your fstab has been modified, but systemd still uses the old version`。它被算成「改动引入的新问题」，刚写的条目随即被撤回，重启后 swap 和 hidepid 都没了；01 还照样报完成。
+
+| 文件 | 原版本 → 当前版本 | 变更 |
+| --- | --- | --- |
+| `01-swap-memory.sh` | 1.1.1 → 1.2.0 | 写入 fstab 后先 reload 再校验，还原后也 reload；这句提示归为无害；回滚 fstab 后以退出码 1 结束并说明 swap 只是临时启用 |
+| `02-system-network.sh` | 1.2.1 → 1.2.2 | 3b 写入 `/proc` 条目后先 reload 再校验，还原后也 reload；这句提示归为无害 |
+| `04-verify.sh` | 1.1.1 → 1.1.2 | 这句提示归为无害 |
+
 ## 2026-10-31：默认不再放行大段端口
 
 2026-10-30 机群整 IP 被封锁，排查发现的风险特征之一是 ufw 对任意来源放行大段端口。机群已收紧为对任意来源只放行 SSH、443/tcp 和在用的 xboard-node 端口；3x-ui 停用后也不再需要 10001:11000。但 03 的默认值仍按旧规划放行这些端口段，新机初始化后会重新打开。

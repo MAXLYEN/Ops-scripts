@@ -1,6 +1,7 @@
 #!/bin/bash
 # init/01-swap-memory.sh — 按内存和磁盘容量配置 swapfile 与内存参数
-# VERSION: 1.1.1
+# VERSION: 1.2.0
+# 1.2.0: 写入 fstab 后先 systemctl daemon-reload 再校验：原先 Debian 12 上 findmnt 多报一句「systemd still uses the old version」，被算成新问题，刚写的 swap 条目被撤回、重启后 swap 消失；这句提示另归为无害。回滚 fstab 后也 reload，并以退出码 1 结束（swap 只是临时启用，重启后失效）。
 # 1.1.1: 统一注释与目录文档，执行逻辑未变。
 # 用法: 以 root 执行；会校验 fstab 并在新增真实挂载错误时回滚。
 
@@ -10,6 +11,7 @@ SWAPFILE=/swapfile
 
 echo "════════ 01 · Swap 与内存 ════════"
 SKIP=0
+FSTAB_ROLLED=0
 if [ -f /proc/user_beancounters ] || grep -qa 'container=lxc' /proc/1/environ 2>/dev/null; then
   echo "⚠️  OpenVZ/LXC 容器，跳过 swap 创建"; SKIP=1
 fi
@@ -38,6 +40,8 @@ fstab_verify() {
       # findmnt 不理解 swap 语义，总把 swapfile 报成「非 bind 挂载源是普通文件」
       if (msg ~ /non-bind mount source/ && msg ~ /swap|swapfile/) harmless = 1
       if (target == "none" && msg ~ /non-bind mount source/) harmless = 1
+      # 改完 fstab、systemd 还没 daemon-reload 时 findmnt 会提醒一句，不是挂载错误
+      if (msg ~ /systemd still uses the old version/) harmless = 1
       if (harmless) { hn++; hlist = hlist "\n      " target ": " msg }
       else          { rn++; rlist = rlist "\n      " target ": " msg }
     }
@@ -48,6 +52,10 @@ fstab_verify() {
       if (hn) printf "HLIST=%s\n", hlist
     }'
 }
+
+# systemd 按 fstab 生成挂载单元：改完 fstab 先 reload 再校验，否则 findmnt 多报一句
+# 「systemd still uses the old version」，重启时也按旧版挂载。没有 systemd 时跳过
+fstab_reload() { [ -d /run/systemd/system ] && systemctl daemon-reload 2>/dev/null; return 0; }
 
 fstab_report() {   # $1: 缩进前缀
   local pre="${1:-  }" out real harm
@@ -130,6 +138,7 @@ if [ "$SKIP" -eq 0 ]; then
       printf '\n%s none swap sw,pri=10 0 0\n' "$SWAPFILE" >> /etc/fstab
       echo "→ 已写入 fstab（备份 $BK）"
     fi
+    fstab_reload
 
     POST_REAL=$(fstab_real_count); POST_REAL=${POST_REAL:-0}
     if [ "$POST_REAL" -eq 0 ]; then
@@ -140,7 +149,9 @@ if [ "$SKIP" -eq 0 ]; then
       echo "❌ 改动引入了新问题（$PRE_REAL → $POST_REAL），自动回滚 fstab"
       fstab_report "  " || true
       cp -a "$BK" /etc/fstab
+      fstab_reload
       echo "  已还原自 $BK"
+      FSTAB_ROLLED=1
     else
       echo "⚠️  仍有 $POST_REAL 项真实问题，但改动前就存在，未回滚:"
       fstab_report "  " || true
@@ -194,4 +205,9 @@ else
   echo "  ✅ 所有参数已确认生效"
 fi
 echo
+if [ "$FSTAB_ROLLED" -eq 1 ]; then
+  echo "❌ 阶段 01 未完成：fstab 已回滚，$SWAPFILE 只是临时启用，重启后不会自动挂载"
+  echo "   按上面列出的问题修好 fstab 后重跑本阶段"
+  exit 1
+fi
 echo "✅ 阶段 01 完成"

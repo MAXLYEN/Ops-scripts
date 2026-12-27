@@ -1,6 +1,7 @@
 #!/bin/bash
 # init/02-system-network.sh — 配置时区、网络、磁盘和内核参数
-# VERSION: 1.2.1
+# VERSION: 1.2.2
+# 1.2.2: 3b 写入 /proc 条目后先 systemctl daemon-reload 再校验：原先 Debian 12 上 findmnt 多报一句「systemd still uses the old version」，被算成新问题，条目被还原、重启后 hidepid 消失；这句提示另归为无害。还原后同样 reload。
 # 1.2.1: 服务端口默认值改为 "80 443"，与 init/03 1.5.0 对任意来源放行的端口一致（原先是 10000:11000 50000:60000，机群已不再放行这些端口段）。临时端口重叠检查对单个端口同样成立（区间两端取到同一个数），逻辑未改。
 # 1.2.0: 新增 /proc hidepid：普通用户看不到其他用户的进程与命令行（7z 在命令行传备份密码），写入 fstab 并立即生效。
 # 用法: 以 root 执行；已存在的 env.conf 可覆盖服务端口（SVC_TCP_RANGES）。
@@ -40,6 +41,8 @@ fstab_verify() {
       # findmnt 不理解 swap 语义，总把 swapfile 报成「非 bind 挂载源是普通文件」
       if (msg ~ /non-bind mount source/ && msg ~ /swap|swapfile/) harmless = 1
       if (target == "none" && msg ~ /non-bind mount source/) harmless = 1
+      # 改完 fstab、systemd 还没 daemon-reload 时 findmnt 会提醒一句，不是挂载错误
+      if (msg ~ /systemd still uses the old version/) harmless = 1
       if (harmless) { hn++; hlist = hlist "\n      " target ": " msg }
       else          { rn++; rlist = rlist "\n      " target ": " msg }
     }
@@ -50,6 +53,10 @@ fstab_verify() {
       if (hn) printf "HLIST=%s\n", hlist
     }'
 }
+
+# systemd 按 fstab 生成挂载单元：改完 fstab 先 reload 再校验，否则 findmnt 多报一句
+# 「systemd still uses the old version」，重启时也按旧版挂载。没有 systemd 时跳过
+fstab_reload() { [ -d /run/systemd/system ] && systemctl daemon-reload 2>/dev/null; return 0; }
 
 fstab_report() {   # $1: 缩进前缀
   local pre="${1:-  }" out real harm
@@ -166,6 +173,7 @@ else
     FBK=/etc/fstab.bak.$TS
     cp -a /etc/fstab "$FBK"
     printf '%s\n' "$PROC_LINE" >> /etc/fstab
+    fstab_reload
     POST_REAL=$(fstab_verify | sed -n 's/^REAL=//p'); POST_REAL=${POST_REAL:-0}
     # 不带 hidepid 参数地 remount，逼 mount 按 fstab 的选项来 —— 能过才说明重启后也能生效
     if [ "$POST_REAL" -gt "$PRE_REAL" ] || ! mount -o remount /proc 2>/dev/null; then
@@ -174,8 +182,7 @@ else
     else
       echo "  已写入 fstab（备份 $FBK）: $PROC_LINE"
     fi
-    # systemd 按 fstab 生成挂载单元，改完要 reload，否则它还拿着旧版
-    systemctl daemon-reload 2>/dev/null || true
+    fstab_reload   # 还原了的话，让 systemd 也回到还原后的版本
   fi
   if findmnt -no OPTIONS /proc | grep -q 'hidepid='; then
     echo "  ✅ 当前生效: $(findmnt -no OPTIONS /proc | grep -o 'hidepid=[a-z0-9]*')"

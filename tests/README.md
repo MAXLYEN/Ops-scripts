@@ -22,6 +22,7 @@
 | `live-migrate.bats` | — | 真跑 `migrate/live-migrate` 与 `vault-backup`、`hk-host-backup` 的 `--local-only`（包里只有自己该收的东西、历史表只有结构）：旧机是这台容器（真 crontab、真出加密包），新机由假 ssh 扮演（只读与改防火墙的动作真跑，恢复、验收、停服只记录）；覆盖预检拒绝、演练不动旧机、切换暂停备份任务并停容器、回滚复原、放行名单的增删、DNS 复核 |
 | `restore.bats` | — | 真跑 `migrate/restore-from-backup` 与 `ops/install-backup-cron`：现场打加密包，MySQL、PostgreSQL 换成记录语句的假实现，恢复一律 `--no-start`（PostgreSQL 重启那条用假 docker、假 nginx 走完整启动） |
 | `litellm.bats` | — | 真跑 `backup/litellm-fullbackup`、`ops/litellm-drill`、`ops/verify-backup-pass`（含 `.sha256` 缺失与不符、网盘报不报 sha256 两种情况、面板整机备份目录）：ssh 在本机执行远端命令，docker、rclone、curl 换成假实现，7z 与公共库是真的；假 ssh 能注入握手超时、传到一半断开，验证重试与放弃 |
+| `init-fstab.bats` | — | `init/` 01、02、04 的 fstab 校验归类（findmnt 换成桩）：三份 `fstab_verify` 一致、「systemd still uses the old version」算无害而真坏的挂载点照样算、01 与 02 写入后先 reload 再校验；真实 systemd 下的顺序另在特权容器里手动验证 |
 | `linkcheck.bats` | — | 真跑 `ops/newapi-linkcheck`：curl、systemctl、sleep 换成假实现；覆盖不通先重探、重探恢复不报失败、两次都不通才报 `/fail`、内层重探仍不通才重启隧道 |
 | `fake-pg.bash` | — | 假的宝塔 PostgreSQL（`psql`、`pg_dump`、`pg_dumpall`、`pg_restore`）：记录调用、按状态目录作答，`backup.bats` 与 `restore.bats` 共用 |
 | `newapi.bats` | — | 真跑 `backup/newapi-fullbackup`：ssh 在本机执行远端命令（SQLite 在线快照是真的），docker、rclone、curl 换成假实现；覆盖出包上传、线路抖动时的重试与放弃、落地机报错不重试、残留暂存清理 |
