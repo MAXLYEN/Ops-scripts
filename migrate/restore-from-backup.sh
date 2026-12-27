@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # migrate/restore-from-backup.sh — 原机已不在时，用每日加密备份包把新机恢复成原样
-# VERSION: 2.1.1
+# VERSION: 2.1.2
+# 2.1.2: 放回的 sshd 配置要求「密钥 + 验证码」（AuthenticationMethods publickey,keyboard-interactive）时，两步验证的提示照实说：PAM 模块或 TOTP 密钥缺了连密钥也登不进；测试登录的提示写明先输密钥口令、再输验证码。原先一律写「只管密码登录，密钥登录不受影响」，与前置机 2026-12 起的设置相反。
 # 2.1.1: compose 项目要用的外部网络（external: true）本机没有时，等其余项目起完再看一次（可能是它们建的），还没有就不启动、列进手动步骤并写明缺哪个，其余照常恢复，不记告警（有告警会退出 1，一键迁移就中止了）；网络不自动建（包里没有它的参数，--internal 建漏了容器就能出外网）。原先是 up 失败、只报「启动失败」。上级目录整个替换时，也先停掉里面在跑的 compose 项目。
 # 2.1.0: 恢复宝塔 PostgreSQL（hk-host 1.1.0 起的包）：先导角色（pg-globals，新机的 postgres 不动），再按原属主、编码、排序规则建库并 pg_restore（pg-db），导完重放库本身的权限与设置（<库>.props.sql：如 REVOKE CONNECT FROM PUBLIC），库里要的扩展（pgvector）本机没装就在动手前停下；配置（pg-conf）等本机装好 PostgreSQL（数据目录有 PG_VERSION）才放回，放完用 PG_RESTART_CMD（默认 /etc/init.d/pgsql restart）重启；ufw 放行容器网段访问 PostgreSQL 端口。PostgreSQL 没装时这些列进手动步骤，其余照常恢复。宝塔 Redis 的目录（REDIS_DIR，默认 /www/server/redis）里的文件等本机装好 Redis（有 REDIS_SERVER_BIN）才放，没装就列进手动步骤；放回后提示重启 Redis；放回 logind drop-in 时提示重启 systemd-logind。演练 teardown 删掉建出来的 PostgreSQL 库与角色。
 # 2.0.2: 宝塔自带的 MySQL 客户端（/www/server/mysql/bin）放到 PATH 最前，原先只在 PATH 里没有 mysql 时才加：PATH 里的可能是 MariaDB 客户端，找错 socket 就会误判「连不上 MySQL」。
@@ -1351,11 +1352,23 @@ backup_deps() {
   [ -f /etc/msmtprc ] || manual "告警邮件：/etc/msmtprc 不在本机" "旧版备份包不收它；照原机配置补上后用 opsget ops/mail-doctor --send 验证"
 }
 
-# 原机 SSH 的密码登录开了 Google 两步验证（密钥登录不需要验证码）：PAM 配置和 TOTP 密钥随包放回，
-# 但模块是个软件包，新机上没有。不装的话，重启 SSH 后密码登录会失败；密钥登录不受影响。
+# 原机 SSH 开了 Google 两步验证：PAM 配置和 TOTP 密钥随包放回，但模块是个软件包，新机上没有。
+# 两种用法后果不同：只管密码登录时，模块不在只影响密码登录；sshd 的 AuthenticationMethods 要求
+# 「密钥 + 验证码」时（前置机 2026-12 起就是这样），模块不在连密钥也登不进，重启 SSH 就把自己锁在外面。
+ssh_2fa_both() {  # 放回的 sshd 配置要求公钥和验证码两样都要
+  grep -hqiE '^[[:space:]]*AuthenticationMethods[[:space:]].*(publickey,keyboard-interactive|keyboard-interactive[^[:space:],]*,publickey)' \
+    /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null
+}
 ssh_2fa_check() {
-  local pam=/etc/pam.d/sshd
+  local pam=/etc/pam.d/sshd who why
   if [ -f "$pam" ] && grep -qE '^[[:space:]]*[^#].*pam_google_authenticator\.so' "$pam"; then
+    if ssh_2fa_both; then
+      who="密钥加验证码的登录"
+      why="原机的 sshd 要求密钥和验证码两样都要，模块不在时密钥也登不进"
+    else
+      who="密码登录"
+      why="原机的 SSH 密码登录要求 Google 两步验证，模块不在时密码登录会失败；密钥登录不受影响"
+    fi
     if dpkg -s libpam-google-authenticator >/dev/null 2>&1; then
       ok "SSH 两步验证：PAM 模块已在"
     else
@@ -1364,14 +1377,18 @@ ssh_2fa_check() {
         ok "SSH 两步验证：PAM 模块已安装"
       else
         warn "libpam-google-authenticator 没装上"
-        manual "装好 libpam-google-authenticator 再重启 SSH，否则密码登录会失败" \
-               "原机的 SSH 密码登录要求 Google 两步验证，模块不在时密码登录会失败；密钥登录不受影响"
+        manual "装好 libpam-google-authenticator 再重启 SSH，否则${who}会失败" "$why"
       fi
     fi
     [ -f /root/.google_authenticator ] \
-      || manual "root 的 /root/.google_authenticator 不在本机：root 用密码登录时过不了两步验证（密钥登录不受影响）" "旧版备份包不收这个文件；在原机上用 google-authenticator 重新生成，或暂时从 /etc/pam.d/sshd 去掉这一行"
-    manual "重启 SSH 前保持当前会话不断开，另开一个窗口用原来的密钥测试登录" \
-           "新窗口能登录再关掉旧会话；两步验证的密钥已换成原机的，要用密码登录时，手机上原来的验证器条目继续可用"
+      || manual "root 的 /root/.google_authenticator 不在本机：root 的${who}过不了两步验证" "旧版备份包不收这个文件；在原机上用 google-authenticator 重新生成，或暂时从 /etc/pam.d/sshd 去掉这一行"
+    if ssh_2fa_both; then
+      manual "重启 SSH 前保持当前会话不断开，另开一个窗口测试登录：先输密钥口令，再输验证码" \
+             "原机要求密钥 + 验证码，单独用密钥或密码都进不去；验证码用手机上原机那个验证器条目（TOTP 密钥已换成原机的）。新窗口能登录再关掉旧会话"
+    else
+      manual "重启 SSH 前保持当前会话不断开，另开一个窗口测试登录" \
+             "新窗口能登录再关掉旧会话；两步验证的密钥已换成原机的，要用密码登录时，手机上原来的验证器条目继续可用"
+    fi
   fi
   if command -v sshd >/dev/null 2>&1 && { touched_under /etc/ssh || touched_under /etc/pam.d; }; then
     if sshd -t 2>/dev/null; then ok "sshd 配置检查通过"

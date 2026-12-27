@@ -31,7 +31,7 @@
        ├─ hk-host（前置机整机，每天）＋ vault（Vaultwarden，每小时）：一起恢复前置机
        ├─ newapi（每 6 小时）、litellm（每周）：各自的节点
        └─ panel（宝塔整机备份，每周）：兜底
-       └─ 包里的一切：env.conf、rclone 网盘授权、告警邮件配置、SSH 密钥（含登录落地机的私钥）、
+       └─ 包里的一切：env.conf、rclone 网盘授权、告警邮件配置、前置机的 SSH 密钥（它登录各节点用的私钥）和验证码密钥、
                       MySQL 全部账号、证书、Nginx、面板数据、各服务数据、定时任务、服务器清单
 
 各种账号（网盘、Cloudflare、VPS 商家）
@@ -58,7 +58,9 @@ cat "$(. /etc/ops-scripts/env.conf; echo "${BACKUP_PASS_FILE:-$VW_PASS_FILE}")"
 - **至少两处，而且都不能只依赖 Vaultwarden**，比如一张纸，加上手机里的一条离线备忘。Vaultwarden 就在要恢复的备份包里，只存在它里面就成了死循环。
 - **不要轻易换这个密码**。换了之后，旧的包仍然只能用旧密码打开。真要换，旧密码也要一直留着，直到旧包全部过期删完（云端最长保留 400 天）。
 
-**其他一切都不需要单独保存**：MySQL 各账号密码、Xboard 的 `APP_KEY` 和数据库密码、LiteLLM 的 `.env`（含 `LITELLM_SALT_KEY` 和 master key）、rclone 授权、邮件配置、SSH 密钥、证书、`env.conf`、服务器清单，都在加密包里。
+**其他一切都不需要单独保存**：MySQL 各账号密码、Xboard 的 `APP_KEY` 和数据库密码、LiteLLM 的 `.env`（含 `LITELLM_SALT_KEY` 和 master key）、rclone 授权、邮件配置、前置机的 SSH 密钥和验证码密钥、证书、`env.conf`、服务器清单，都在加密包里。
+
+**电脑那把 SSH 私钥不在包里**（见 4.0）。它在电脑上和 Vaultwarden 里各有一份，Vaultwarden 挂了也能从已登录客户端的离线缓存里取，所以同样不用另外保存；但要确认缓存里有这一条。
 
 ---
 
@@ -88,15 +90,33 @@ cat "$(. /etc/ops-scripts/env.conf; echo "${BACKUP_PASS_FILE:-$VW_PASS_FILE}")"
 ### 4.0 准备一台能用的电脑，以及 SSH 登录的三道关
 
 1. 安装 **7-Zip**。Windows 10/11 自带 `ssh` 和 `scp`；macOS 和 Linux 也都自带。
-2. **SSH 登录要过三道关**，恢复前先确认每一道都过得去：
+2. **SSH 密钥一共三把，各管各的**（2026-12-27 起；之前全机群共用一把，那把已经作废、私钥已删）：
+
+| 密钥 | 放在哪 | 能登录 | 口令 |
+| --- | --- | --- | --- |
+| **电脑的** `id_ed25519_pc` | 电脑 `~/.ssh/`（Windows 是 `C:\Users\<你>\.ssh\`）；Vaultwarden 一份 | 前置机、编外汇总机、跳板；核心节点只能**经跳板**登录（应急用，见下面第 4 条） | 有 |
+| **前置机的** `core-hub_ed25519` | 前置机 `/root/.ssh/`，`id_ed25519` 是指向它的软链接（脚本都用默认文件名找钥匙）；Vaultwarden 一份；**hk-host 包里也有**（包收整个 `/root/.ssh`） | 所有节点、跳板、编外汇总机。备份拉取、隧道、巡检都用它 | 无（定时任务要用） |
+| **编外汇总机的** `edge-hub_ed25519` | 编外汇总机 `/root/.ssh/`；Vaultwarden 一份 | 编外节点 | 无 |
+
+   **电脑那把不在任何备份包里**：电脑没了，就从 Vaultwarden（已登录客户端的离线缓存）取出来，放回电脑的 `~/.ssh/id_ed25519_pc`。它不是默认文件名，所以下文的 `ssh`、`scp` 都带 `-i ~/.ssh/id_ed25519_pc -o IdentitiesOnly=yes`。
+
+3. **SSH 登录要过三道关**，恢复前先确认每一道都过得去：
 
 | 关卡 | 现状 | 恢复时 |
 | --- | --- | --- |
-| **密钥** | 前置机和所有节点机用的是**同一把密钥**，不用新建 | 把这把私钥放到这台电脑的 `~/.ssh/`（Windows 是 `C:\Users\<你>\.ssh\`）。私钥存在 **Vaultwarden** 里（服务器挂了也能从已登录客户端的缓存里取），本地另有两份 |
-| **Google 两步验证** | **只有密码登录才要**输手机验证器里的 6 位验证码，**密钥登录不需要**。备份、隧道这些自动化连接都用密钥，不受两步验证影响 | TOTP 密钥随备份包恢复（`/root/.google_authenticator`），**手机上原来那个验证器条目继续可用，不用重新绑定**。手机丢了的话：备份包里 `rootfs/root/.google_authenticator` 文件末尾那几行 8 位数字是一次性应急码，每个只能用一次 |
-| **来源 IP 放行名单** | 每台机器用 **ufw** 只允许**本地出口 IP、前置机、各节点机**连 SSH（规则在 `/etc/ufw`，随备份包恢复）。前置机的名单由 `ops/ssh-allowlist` 按 `~/.vps-hosts.txt`、`ADMIN_IPS`、`ALLOW_EXTRA_IPS` 生成，名单要加、要删，在前置机上直接运行 `ssh-allowlist.sh`，菜单里选新增或删除，改完当场另开窗口验证。本地 IP 变了的话，先连上某台节点机的代理，再从它那里登录 | 见第 4.6 节最后和第 4.8 节：新前置机的 IP 要加进其他机器的名单；恢复出来的名单里要有你现在的 IP |
+| **密钥** | 见上表。**前置机的公钥在节点上都带 `from="<前置机IP>"`**，只认这个来源 | 电脑那把私钥放回电脑；前置机那把随 hk-host 包恢复，不用自己放。**新前置机的 IP 和原来不同时，节点不认它**，要逐台改 `from=`，见第 4.8 节开头 |
+| **验证码** | **前置机的 root 登录要「密钥 + 手机验证码」两样都要**，单独用密钥、单独用密码都进不去（密码登录已关）。编外汇总机也一样，用它自己的验证码密钥。**各节点机没有验证码，仍保留密码登录**，靠来源 IP 放行名单挡住。备份、隧道这些自动化连接都是前置机往外连节点，不受前置机验证码影响 | 前置机的 TOTP 密钥随 hk-host 包恢复（`/root/.google_authenticator`），**手机上原来那个验证器条目继续可用，不用重新绑定**。手机丢了的话：备份包里 `rootfs/root/.google_authenticator` 文件末尾那几行 8 位数字是一次性应急码，每个只能用一次 |
+| **来源 IP 放行名单** | 每台机器用 **ufw** 只放行指定来源连 SSH（规则在 `/etc/ufw`，随备份包恢复）：**前置机只放行几个管理来源**（日常出口、跳板等，不再放行节点）；节点放行前置机、管理来源，核心节点另放行跳板。本地 IP 变了的话，先连上某台节点机的代理，再从它那里登录；还不行就经跳板，最后用商家控制台（VNC） | 见第 4.6 节最后和第 4.8 节：新前置机的 IP 要加进其他机器的名单；恢复出来的名单里要有你现在的 IP。**前置机的名单 2026-12-27 收紧后，`ops/ssh-allowlist` 会按主机清单把节点加回去，改好之前不要直接跑它**，增删用 `ufw` 手动做，改完当场另开窗口验证 |
 
-**刚开的新机器还没有恢复，所以没有两步验证，也没有放行名单**，只用密钥（或商家给的 root 密码）就能登录。恢复完成、重启 SSH 之后，三道关才全部生效。
+**刚开的新机器还没有恢复，所以没有验证码，也没有放行名单**，用电脑那把密钥（装法见 4.3）或商家给的 root 密码就能登录。恢复完成、重启 SSH 之后，三道关才全部生效：之后**只能用电脑那把密钥 + 验证码**登录，商家的 root 密码只在商家控制台（VNC）里还能用。
+
+4. **前置机失联时怎么进核心节点**：核心节点上装了电脑的公钥，限定 `from="<跳板IP>"`、不许转发，防火墙也放行跳板。从电脑经跳板登录，**要用 `ProxyCommand` 写法，不能用 `ssh -J`**（`-J` 在跳板那一段不带 `-i`，会去找默认文件名的钥匙）。在电脑的 PowerShell 里执行，密钥口令输两次（跳板、节点各一次），不用验证码：
+
+   ```powershell
+   ssh -i $HOME/.ssh/id_ed25519_pc -o IdentitiesOnly=yes -o "ProxyCommand=ssh -i $HOME/.ssh/id_ed25519_pc -o IdentitiesOnly=yes -W %h:%p root@<跳板IP>" -p <节点SSH端口> root@<节点IP>
+   ```
+
+   这条入口 2026-12-27 只从电脑实际登录过一台核心节点，其余节点配置相同、只验证过跳板能连到。编外节点没有这条入口，前置机失联时用节点 root 密码（从已放行的来源）或商家控制台。
 
 ### 4.1 判断范围
 
@@ -137,19 +157,25 @@ cat "$(. /etc/ops-scripts/env.conf; echo "${BACKUP_PASS_FILE:-$VW_PASS_FILE}")"
 
 - 系统选 **Debian 12**；配置不低于原机（在 `manifest.txt` 里看原机用了多少资源，宁可高一点）。
 - **安全组 / 防火墙一开始就放行原机的 SSH 端口**（`env.conf` 或 `manifest.txt` 里能看到，常见的不是 22），连同 22、80、443。恢复后重启 SSH 就换到原机端口；到那时才发现商家的安全组没放行，就只剩当前这个会话能用，断了只能进商家控制台救。
-- 商家有"SSH 密钥"选项的话，填**原来那把密钥的公钥**。**云镜像大多不许 root 直接登录**（用 root 连会提示 `Please login as the user "debian"`，AWS 是 `admin`）：先用它提示的用户登录，`sudo -i` 后执行 `install -m 600 /home/<那个用户>/.ssh/authorized_keys /root/.ssh/authorized_keys`，之后都用 root（传包、恢复都要 root）。没有密钥选项的话，先用商家给的 root 密码登录，然后执行：
+- 商家有"SSH 密钥"选项的话，填**电脑那把密钥（`id_ed25519_pc`）的公钥**，不是前置机那把。**云镜像大多不许 root 直接登录**（用 root 连会提示 `Please login as the user "debian"`，AWS 是 `admin`）：先用它提示的用户登录，`sudo -i` 后执行 `install -m 600 /home/<那个用户>/.ssh/authorized_keys /root/.ssh/authorized_keys`，之后都用 root（传包、恢复都要 root）。没有密钥选项的话，先用商家给的 root 密码登录，然后执行：
 
   ```bash
-  mkdir -p ~/.ssh && echo '<原来那把密钥的公钥>' >> ~/.ssh/authorized_keys && chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys
+  mkdir -p ~/.ssh && echo '<电脑那把密钥的公钥>' >> ~/.ssh/authorized_keys && chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys
   ```
 
-  公钥可以从私钥算出来（在电脑上运行，把 `id_ed25519` 换成你的私钥文件名）：
+  公钥可以从私钥算出来（在电脑上运行，要输一次密钥口令）：
 
   ```bash
-  ssh-keygen -y -f ~/.ssh/id_ed25519
+  ssh-keygen -y -f ~/.ssh/id_ed25519_pc
   ```
 
-- 恢复时，脚本会把 `/root/.ssh` 换成原机的，里面本来就有这把公钥；恢复前能登录的公钥也会再加回去，所以不会被关在外面。
+  装好后从电脑登录（这时还没有验证码，只输密钥口令）：
+
+  ```bash
+  ssh -i ~/.ssh/id_ed25519_pc -o IdentitiesOnly=yes root@新机器IP
+  ```
+
+- 恢复时，脚本会把 `/root/.ssh` 换成原机的，里面本来就有电脑那把公钥（不带 `from=`）；恢复前能登录的公钥也会再加回去，所以不会被关在外面。**用 2026-12-27 08:00 UTC 之前的包恢复时**，`authorized_keys` 里会带回已经作废的旧共用公钥：恢复后用 `ssh-keygen -lf /root/.ssh/authorized_keys` 列出指纹，和 Vaultwarden 里三把钥匙对照，多出来的那行删掉。能选的话用这之后的包。
 
 ### 4.4 系统初始化
 
@@ -256,11 +282,11 @@ chmod 600 /etc/ops-scripts/env.conf
 在**电脑**上把包传到新机器：
 
 ```bash
-ssh root@新机器IP "mkdir -p /root/pkgs"
+ssh -i ~/.ssh/id_ed25519_pc -o IdentitiesOnly=yes root@新机器IP "mkdir -p /root/pkgs"
 ```
 
 ```bash
-scp hk-host_YYYYMMDD_HHMMSS.7z hk-host_YYYYMMDD_HHMMSS.7z.sha256 vault_YYYYMMDD_HHMMSS.7z vault_YYYYMMDD_HHMMSS.7z.sha256 root@新机器IP:/root/pkgs/
+scp -i ~/.ssh/id_ed25519_pc -o IdentitiesOnly=yes hk-host_YYYYMMDD_HHMMSS.7z hk-host_YYYYMMDD_HHMMSS.7z.sha256 vault_YYYYMMDD_HHMMSS.7z vault_YYYYMMDD_HHMMSS.7z.sha256 root@新机器IP:/root/pkgs/
 ```
 
 在**新机器**上安装恢复脚本，先检查：
@@ -335,14 +361,20 @@ opsget migrate/08-post-start-check
 恢复出来的 SSH 配置、防火墙都是原机的，**恢复脚本故意没有重载它们**。重载之前：
 
 1. **放行名单**：脚本会检查你当前这个 SSH 会话的 IP 在不在原机的放行名单里。不在的话，"还要手动做的事"里会给出一条 `ufw allow from <你的IP> to any port <端口> proto tcp`，**先执行它**。
-2. **两步验证**（只管密码登录）：原机开了 Google 两步验证的话，脚本已经自动装好了 PAM 模块，并用 `sshd -t` 检查过配置。
+2. **验证码**：原机的 root 登录要「密钥 + 验证码」，重启 SSH 之后这台也一样。脚本已经自动装好了 PAM 模块（`libpam-google-authenticator`），放回了原机的 `/root/.google_authenticator`，并用 `sshd -t` 检查过配置；「还要手动做的事」里如果说模块没装上或密钥不在，**先处理好再重启**，否则连密钥也登不进。
 3. **保持当前这个 SSH 窗口不断开**，然后重载：
 
    ```bash
    systemctl restart ssh && ufw reload && systemctl restart fail2ban
    ```
 
-4. **另开一个窗口**，用密钥登录（端口是原机的 SSH 端口，可能跟现在不一样）。**能登录上，再关掉旧窗口。**登不上的话，回到旧窗口排查。
+4. **另开一个窗口**，用电脑那把密钥登录（端口是原机的 SSH 端口，可能跟现在不一样）：先输密钥口令，再输 `Verification code`（手机上原机那个验证器条目）：
+
+   ```bash
+   ssh -i ~/.ssh/id_ed25519_pc -o IdentitiesOnly=yes -p <原机SSH端口> root@新机器IP
+   ```
+
+   **能登录上，再关掉旧窗口。**登不上的话，回到旧窗口排查：只输完口令就被拒，看放行名单和 `authorized_keys`；验证码总是不对，先看新机的时间准不准（`timedatectl`，验证码按时间算）。旧窗口也断了的话，只能进商家控制台（VNC），用新机器自己的 root 密码。
 
 ### 4.7 切换 DNS
 
@@ -352,15 +384,47 @@ opsget migrate/08-post-start-check
 
 ### 4.8 落地机（new-api）
 
-**先把新前置机的 IP 加进其他机器的 SSH 放行名单。** 落地机、LiteLLM 节点只允许原来那台前置机的 IP 连 SSH。新前置机的 IP 不一样，不加的话，隧道连不上落地机，new-api 和 LiteLLM 的备份也拉不下来。
+**先让其他机器认新前置机。** 新前置机的 IP 和原来不同时，要改两样，**缺一样都登录不了**：防火墙只放行原前置机的 IP；**节点上前置机的公钥带着 `from="<原前置机IP>"`**，私钥虽然随包恢复了，换了来源照样被拒。不改的话，隧道连不上落地机，new-api 和 LiteLLM 的备份拉不下来，巡检、扫描也连不上节点。
 
-从你本地（或经某台节点机的代理）登录落地机和 LiteLLM 节点，分别执行（端口换成那台机器的 SSH 端口）：
+**哪些机器要改**：前置机登录的每一台，即落地机、LiteLLM 节点、主机清单 `rootfs/root/.vps-hosts.txt` 里的节点、跳板、编外汇总机。先改落地机和 LiteLLM 节点（隧道和备份靠它们），其余的当天改完。编外汇总机同理，另外它的 sshd 里给前置机开了「只要密钥、不要验证码」的来源例外（`Match Address`），这条也要换成新 IP，否则前置机的脚本会被验证码卡住；登录编外汇总机要电脑那把密钥 + 它自己的验证码。私有运维记录里登记的允许来源也要同步改。
+
+**怎么登录上去改**（这时新前置机还进不去它们），按顺序试：
+
+1. **核心节点**：从电脑经跳板，用第 4.0 节第 4 条的 `ProxyCommand` 命令；
+2. 节点 root 密码（节点保留密码登录），从这台节点已经放行的来源登录；
+3. 商家控制台（VNC）。
+
+登录后在每台机器上执行（端口换成那台机器的 SSH 端口）。先放行防火墙：
 
 ```bash
 ufw allow from <新前置机IP> to any port <SSH端口> proto tcp
 ```
 
-原前置机的 IP 已经没用了，可以顺手删掉那条规则：
+再把 `authorized_keys` 里的 `from=` 换成新 IP，原文件留一份 `.bak`：
+
+```bash
+cp -a /root/.ssh/authorized_keys /root/.ssh/authorized_keys.bak && sed -i 's/from="<原前置机IP>"/from="<新前置机IP>"/' /root/.ssh/authorized_keys
+```
+
+核对：第一个数至少是 1（前置机那把公钥），第二条命令应该什么都不输出：
+
+```bash
+grep -c 'from="<新前置机IP>"' /root/.ssh/authorized_keys; grep -rn '<原前置机IP>' /root/.ssh/authorized_keys /etc/ssh/
+```
+
+第二条还列出 `/etc/ssh/` 里的行（sshd 的 `Match Address` 写着原前置机 IP），照样换成新 IP，检查通过后重载 SSH（保持当前窗口不断开）：
+
+```bash
+sshd -t && systemctl reload ssh
+```
+
+然后在**新前置机**上逐台试，不问密码、直接返回就是通了：
+
+```bash
+ssh -o BatchMode=yes -p <SSH端口> root@<那台机器IP> true
+```
+
+原前置机的 IP 已经没用了，可以顺手删掉防火墙里那条规则：
 
 ```bash
 ufw status numbered
@@ -372,7 +436,13 @@ ufw status numbered
 ufw delete <编号>
 ```
 
-**落地机还活着**：加好放行名单之后，其余都不用做。隧道单元和私钥都随备份恢复了，检查一下：
+这一段（新前置机换 IP 后逐台改 `from=`）**还没有实际演练过**；`from=` 的效果在 2026-12-27 换钥匙时逐台验证过（来源对就能登录，不对就被拒）。
+
+**落地机还活着**：上面两样改好之后，其余都不用做。隧道单元和私钥都随备份恢复了，在**新前置机**上重启一次隧道（失败过多次的单元可能停在重试间隔里），再检查：
+
+```bash
+systemctl restart newapi-tunnel
+```
 
 ```bash
 systemctl status newapi-tunnel --no-pager
@@ -384,7 +454,7 @@ curl -s http://127.0.0.1:3000/api/status | head -c 100
 
 **落地机也没了：**
 
-1. 开一台新的落地机。**必须是日本、美国这类上游 API 支持的地区**，而且**不能用国内厂商**（有被上游屏蔽的风险）。放行名单、两步验证这些，按原落地机的做法重新配一遍：只允许本地出口 IP、前置机和各节点机连 SSH。
+1. 开一台新的落地机。**必须是日本、美国这类上游 API 支持的地区**，而且**不能用国内厂商**（有被上游屏蔽的风险）。放行名单按原落地机的做法重新配一遍：只允许前置机和管理来源连 SSH；它是核心节点的话，另放行跳板，并装上电脑的公钥（行首 `from="<跳板IP>",no-port-forwarding `），留着第 4.0 节第 4 条的备用入口。节点没有验证码，保留密码登录，所以来源名单必须守住，不能对任意来源放行。
 2. 装 Docker：
 
    ```bash
@@ -404,10 +474,20 @@ curl -s http://127.0.0.1:3000/api/status | head -c 100
      ```
 
    - 改 `/etc/ops-scripts/env.conf` 里的 `NEWAPI_HOST` 和 `NEWAPI_SSH_PORT`；
-   - 把前置机的公钥加进新落地机的 `/root/.ssh/authorized_keys`：
+   - 把前置机的公钥加进新落地机的 `/root/.ssh/authorized_keys`，行首加上 `from="<前置机IP>" `（和其他节点一样只认前置机）。`id_ed25519.pub` 是指向 `core-hub_ed25519.pub` 的软链接，恢复后仍然有效；先确认软链接和指纹（指纹应和 Vaultwarden 里「前置机的」那把一致）：
+
+     ```bash
+     ls -l /root/.ssh/id_ed25519 /root/.ssh/id_ed25519.pub && ssh-keygen -lf /root/.ssh/id_ed25519.pub
+     ```
 
      ```bash
      cat /root/.ssh/id_ed25519.pub
+     ```
+
+     在新落地机上，把上面这行公钥连同前缀追加进去：
+
+     ```bash
+     echo 'from="<前置机IP>" <上面那行公钥>' >> /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys
      ```
 
    - 首次连接要确认新的主机指纹：
@@ -428,7 +508,7 @@ curl -s http://127.0.0.1:3000/api/status | head -c 100
 
 LiteLLM 和 new-api 在同一台机器上时，那台机器没了就 4.8 和本节都做。
 
-**LiteLLM 节点还活着**：前置机是新的话，先按 4.8 开头把新前置机的 IP 加进 LiteLLM 节点的 SSH 放行名单，其余都不用做。`env.conf` 里的 `LITELLM_HOST` 和连它用的私钥都随前置机的备份恢复了。手动跑一次确认备份能拉下来：
+**LiteLLM 节点还活着**：前置机是新的话，先按 4.8 开头在 LiteLLM 节点上放行新前置机的 IP、把 `authorized_keys` 里的 `from=` 改成新 IP，其余都不用做。`env.conf` 里的 `LITELLM_HOST` 和连它用的私钥都随前置机的备份恢复了。手动跑一次确认备份能拉下来：
 
 ```bash
 litellm-fullbackup.sh
@@ -438,7 +518,7 @@ litellm-fullbackup.sh
 
 > ⚠️ **盐值 `LITELLM_SALT_KEY` 必须用包里原来那一个。** 面板里加的模型和上游 API Key 都用它加密存在 Postgres 里，换了盐值就再也解不开，而且没有任何办法找回。**不要用 `opsget ops/deploy-litellm` 重新部署**：它会生成一套新的 `.env`，也就是新的盐值。
 
-1. 开一台新机器。和落地机一样，**要在上游 API 支持的地区**。放行名单、两步验证按原节点的做法重新配一遍：只允许本地出口 IP、前置机和各节点机连 SSH。**前置机的 IP 一定要放行**，否则 `litellm-fullbackup` 连不上，每 6 小时失败一次。
+1. 开一台新机器。和落地机一样，**要在上游 API 支持的地区**。放行名单按原节点的做法重新配一遍，同 4.8「也没了」第 1 步。**前置机的 IP 一定要放行**，否则 `litellm-fullbackup` 连不上，每 6 小时失败一次。
 2. 装 Docker：
 
    ```bash
@@ -453,7 +533,7 @@ litellm-fullbackup.sh
 4. 验证：`/health/liveliness` 返回 200；带 master key 列出的模型和包里 `db/row-counts.tsv` 对得上；**在面板里对每个模型点一次 Test**，能调通才说明盐值是对的（模型列表本身不加密，列得出来不代表凭据能解开）。
 5. 如果 IP 变了，在前置机上：
    - 改 `/etc/ops-scripts/env.conf` 里的 `LITELLM_HOST`，端口写进 `LITELLM_SSH_PORT` 或 `/root/.vps-hosts.txt`；
-   - 把前置机的公钥加进新节点的 `/root/.ssh/authorized_keys`（放行名单见第 1 步），首次连接确认新的主机指纹：
+   - 把前置机的公钥加进新节点的 `/root/.ssh/authorized_keys`，行首加 `from="<前置机IP>" `，做法同 4.8 第 4 步（放行名单见第 1 步），首次连接确认新的主机指纹：
 
      ```bash
      ssh -p 端口 root@新节点IP true
@@ -528,7 +608,7 @@ litellm-fullbackup.sh
 | --- | --- |
 | 4.3 开新机器 | 开一台**按小时计费**的 Debian 12 就行，配置可以低一些（比如 2 核 4G）。**最好换一家商家** |
 | 4.6 正式恢复 | 命令末尾加 `--drill`：不装定时任务，不启用 systemd 单元，所以隧道不会去连生产环境的落地机；容器不许主动连外网，恢复出来的 Xboard、Komari 不会给用户发邮件、往告警渠道发通知（Vaultwarden 的网站图标、发信测试因此会失败，属于预期） |
-| 4.6 重启 SSH | 也要做一遍，顺带验证密钥、两步验证、放行名单这三道关在新机器上都正常 |
+| 4.6 重启 SSH | 也要做一遍，顺带验证密钥、验证码、放行名单这三道关在新机器上都正常（用电脑那把密钥 + 验证码登录） |
 | 4.7 切换 DNS | **不做**，也不改任何 hosts 文件。用下面「用浏览器检查站点的办法」看；Cloudflare 里可以登录进去**只看不改**，确认每条记录在哪、代理状态、估一下改完要多久 |
 | 4.8、4.9 | 只演前置机时**不做**（LiteLLM 另有单独的演练，见本节最后）。要演整套，另开一台上游支持地区的临时机当落地机 / LiteLLM，按 4.8、4.9「也没了」做，见下面「整套演练」 |
 | 4.10 | **只做只读的**：`rclone lsd`、`verify-backup-pass.sh`、下载一份面板整机备份用 `7z t` 测能解开。**绝不跑任何 `*-fullbackup.sh`**：rclone 授权随包恢复，一跑就往生产网盘写包、按保留期删云端的包 |
@@ -552,10 +632,10 @@ time restore-from-backup.sh restore /root/pkgs/hk-host_*.7z /root/pkgs/vault_*.7
 
 **用浏览器检查站点的办法**（电脑、演练机的 hosts 都不改）：把电脑的 443 经 SSH 转到演练机，再开一个**只在这个窗口里**把这些域名解析到本机的独立 Chrome。代理客户端开着全局接管（TUN）也没关系：只有这几个域名走本机，其他网站照常。
 
-1. 电脑上开通道（窗口保持打开，挂着不动是正常的；Windows 普通用户也能占 443）：
+1. 电脑上开通道（输密钥口令和验证码；之后窗口保持打开，挂着不动是正常的；Windows 普通用户也能占 443）：
 
    ```bash
-   ssh -o ServerAliveInterval=30 -N -L 443:127.0.0.1:443 -p <SSH端口> root@演练机IP
+   ssh -i ~/.ssh/id_ed25519_pc -o IdentitiesOnly=yes -o ServerAliveInterval=30 -N -L 443:127.0.0.1:443 -p <SSH端口> root@演练机IP
    ```
 
 2. 另开一个 PowerShell，开独立 Chrome。**参数必须整体写成一个字符串、规则加引号**：`Start-Process -ArgumentList` 给数组时不会给带空格的参数加引号，规则会被拆散，Chrome 把拆出来的词当网址打开，**实际连的是 DNS 上的生产机**（真机演练里踩过）：
@@ -579,13 +659,13 @@ time restore-from-backup.sh restore /root/pkgs/hk-host_*.7z /root/pkgs/vault_*.7
   cd /opt/vaultwarden/data && python3 -c "import json;p='config.json';d=json.load(open(p));d['require_device_email']=False;json.dump(d,open(p,'w'),indent=2)" && docker restart vaultwarden
   ```
 
-- **SSH 三道关**：重启 SSH 后端口是原机的；密钥登录不要验证码；密码登录先输验证码（手机上原机那个条目），再输**演练机自己的 root 密码**（系统密码不随包恢复，忘了就在演练机上 `passwd root` 重设）。输错几次 fail2ban 就会封 IP，被封了在已登录的窗口里 `fail2ban-client set sshd unbanip <IP>`。
+- **SSH 三道关**：重启 SSH 后端口是原机的；登录用电脑那把密钥，输完口令再输验证码（手机上原机那个条目），单独用密钥或密码都进不去。**演练机自己的 root 密码**只在商家控制台（VNC）里用（系统密码不随包恢复，忘了就在演练机上 `passwd root` 重设）。输错几次 fail2ban 就会封 IP，被封了在已登录的窗口里 `fail2ban-client set sshd unbanip <IP>`。（2026-09-29、09-30 两次演练时，前置机还是「密钥登录不要验证码、密码登录先验证码再系统密码」，2026-12-27 改成现在这样，新的登录方式还没有在演练机上走过。）
 - **面板里不要改 MySQL 的 root 密码。** 面板里存的是原机的 root 密码，演练不改本机 root，所以面板的「数据库」页连不上是正常的；在面板里改 root 会顺手重启 MySQL，还会让 `teardown` 连不上库。
 - **宝塔面板自己的告警照常会发**（比如「面板登录提醒」发到微信）：面板是宿主机上的程序，不受容器外连限制，收到来自演练机的提醒是正常的。
 
 **整套演练**（前置机 + 落地机 + LiteLLM，验证「前置机 → 隧道 → 落地机 → 上游」整条链路）：
 
-1. 另开一台上游支持地区的临时机，按 4.8、4.9「也没了」恢复 new-api 和 LiteLLM（服务只绑 127.0.0.1）。它的 SSH 要放行演练前置机的 IP；前置机上恢复出来的私钥就是原机那把，这台装了同一把公钥就能连。
+1. 另开一台上游支持地区的临时机，按 4.8、4.9「也没了」恢复 new-api 和 LiteLLM（服务只绑 127.0.0.1）。它的 SSH 要放行演练前置机的 IP；前置机上恢复出来的私钥是原前置机那把（`core-hub_ed25519`，默认名 `id_ed25519` 指向它），这台装上它的公钥就能连。**`from=` 要写演练前置机的 IP**（或演练时不加），照抄生产节点上的 `from="<生产前置机IP>"` 会被拒。
 2. **不要启用恢复出来的 `newapi-tunnel` / `litellm-tunnel` 单元**（它们指向生产），在演练前置机上手开一条临时隧道代替：
 
    ```bash
@@ -597,7 +677,7 @@ time restore-from-backup.sh restore /root/pkgs/hk-host_*.7z /root/pkgs/vault_*.7
 
 **首次演练（2026-09-29，Vultr 东京 2 核 4G）**：从开机器到服务在本机都能访问约 65 分钟，其中系统初始化约 20 分钟、装面板与软件约 30 分钟、恢复脚本本身 1 分 11 秒。发现的问题（nginx 没重载、Komari 指标库账号缺失、teardown 没停容器、面板反向代理项目不在包里、两个包重复处理）都已修复。
 
-**第二次演练（2026-09-30，整套：香港 4 核 8G 前置机 + 首尔 2 核 4G 落地机）**：按「三台同时没了、只能用网盘的包和手存的密码」模拟。从假定出事到全部服务可用并验证约 3 小时：前置机各服务约 2 小时 5 分，经隧道的 new-api / LiteLLM 约 2 小时 33 分，浏览器 → 前置机 → 落地机 → OpenAI 真实调用成功。宝塔安装 46 分钟，恢复脚本 2 分 22 秒。发现的问题：备份依赖在 `--drill` 下没装、rclone 从 apt 装到 1.60（OneDrive 下载失败）、new-api 的 RESTORE.md 漏环境变量——已在 `restore-from-backup` 1.5.0、`preflight-backup` 2.1.0、`newapi-fullbackup` 1.2.0、`lib/common.sh` 1.2.7 修复；云镜像不许 root 登录、安全组没提前放行原机 SSH 端口、浏览器启动参数被拆散连到生产、Vaultwarden 的 `sed` 没改到——已写进本手册。另外确认：主机密钥恢复为原机的、两步验证用手机原条目即可、首尔能正常调用 OpenAI 等上游。
+**第二次演练（2026-09-30，整套：香港 4 核 8G 前置机 + 首尔 2 核 4G 落地机）**：按「三台同时没了、只能用网盘的包和手存的密码」模拟。从假定出事到全部服务可用并验证约 3 小时：前置机各服务约 2 小时 5 分，经隧道的 new-api / LiteLLM 约 2 小时 33 分，浏览器 → 前置机 → 落地机 → OpenAI 真实调用成功。宝塔安装 46 分钟，恢复脚本 2 分 22 秒。发现的问题：备份依赖在 `--drill` 下没装、rclone 从 apt 装到 1.60（OneDrive 下载失败）、new-api 的 RESTORE.md 漏环境变量——已在 `restore-from-backup` 1.5.0、`preflight-backup` 2.1.0、`newapi-fullbackup` 1.2.0、`lib/common.sh` 1.2.7 修复；云镜像不许 root 登录、安全组没提前放行原机 SSH 端口、浏览器启动参数被拆散连到生产、Vaultwarden 的 `sed` 没改到——已写进本手册。另外确认：主机密钥恢复为原机的、两步验证用手机原条目即可、首尔能正常调用 OpenAI 等上游。（以上两次演练时全机群共用一把密钥、前置机的密钥登录不要验证码；2026-12-27 起改为三把密钥、前置机要密钥 + 验证码、节点上前置机的公钥带 `from=`，结果照当时记录保留，没有按新方式重新演练。）
 
 **结束：**
 
@@ -605,7 +685,7 @@ time restore-from-backup.sh restore /root/pkgs/hk-host_*.7z /root/pkgs/vault_*.7
 restore-from-backup.sh teardown 2>&1 | tee /root/drill-teardown.log
 ```
 
-先把日志取回电脑：演练机上 `tar czf /root/drill-logs.tgz /root/drill-*.log`，电脑上 `scp -P <SSH端口> root@演练机IP:/root/drill-logs.tgz .`（Windows 的 scp 不认 `*`，所以先打成一个包）。确认收尾处列出的告警都看过了，再在商家后台**销毁这台机器**。
+先把日志取回电脑：演练机上 `tar czf /root/drill-logs.tgz /root/drill-*.log`，电脑上 `scp -i ~/.ssh/id_ed25519_pc -o IdentitiesOnly=yes -P <SSH端口> root@演练机IP:/root/drill-logs.tgz .`（同样要输口令和验证码）（Windows 的 scp 不认 `*`，所以先打成一个包）。确认收尾处列出的告警都看过了，再在商家后台**销毁这台机器**。
 
 **记下来**：日期、总耗时（从开机器到服务能用）、脚本列出的手动步骤、遇到的问题、各步骤的告警原文。
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # migrate/live-migrate.sh — 原机还在时的一键迁移（在旧机上运行）：预检 → 演练 → 停写切换 → DNS
-# VERSION: 2.0.1
+# VERSION: 2.0.2
+# 2.0.2: 只改注释：两步验证不再写成「只管密码登录」。自动连接走的是旧机往外连新机，新机放回的 SSH 配置不重载，所以不受它影响；代码不变。
 # 2.0.1: 新机上的 MySQL 客户端优先用宝塔自带的（/www/server/mysql/bin 放到 PATH 最前），PATH 里的可能是找错 socket 的 MariaDB 客户端。
 # 2.0.0: 按 2026-10 备份重新规划：现做的包是 hk-host 与 vault（hk-host-backup / vault-backup 的 --local-only），新机用这两个包恢复；旧的 vw-fullbackup / xboard-fullbackup 不再认。切换时暂停的备份定时任务也认 vault-backup、hk-host-backup、panel-backup-create（原先只认 *-fullbackup，新脚本会漏停）。
 # 1.1.1: standby（演练结束、回滚时新机退回待命）除了停容器，还停用并取消自启用原机身份上报的 komari-agent（回滚时它在新机上跑着，会和恢复服务的原机一起上报）；隧道单元不动。
@@ -293,7 +294,8 @@ agent_src() {
 }
 
 # ── SSH：本次迁移专用的 known_hosts 与一条复用的主连接 ───────
-# 只用密钥（BatchMode，不会问密码）：两步验证只管密码登录，密钥登录不问验证码。
+# 只用密钥（BatchMode，不会问密码）。新机放回的是旧机的 SSH 配置（旧机可能要求密钥 + 验证码），
+# 但恢复不重载 sshd，迁移完成前新机仍按初装的配置认证，所以这里不会被验证码卡住。
 # 几十条命令都走同一条连接，不用每次重新握手
 ssh_init() {
   mkdir -p "$WORK/logs" "$WORK/pkgs"; chmod 700 "$WORK" "$WORK/logs" "$WORK/pkgs"

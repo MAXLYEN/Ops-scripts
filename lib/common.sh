@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # lib/common.sh — 提供配置加载、日志、数据库与站点扫描等公共函数
-# VERSION: 1.6.3
+# VERSION: 1.6.4
+# 1.6.4: 只改注释：两步验证不再写成「只管密码登录」（前置机 2026-12 起 root 要密钥 + 验证码），代码不变。
 # 1.6.3: 新增 bk_sqlite_backup：线上 SQLite 一律只读在线备份（file:…?mode=ro&readonly_shm=1，退回 mode=ro），校验完整性，失败重试 3 次；bk_file 的 sqlite 与 bk_dir 目录里的库都改用它。原先以普通方式打开再关闭：服务进程的 POSIX 锁丢了时（进程里别处 open/close 过库文件就会全丢），sqlite3 以为自己是最后一个连接，做检查点后把 -wal、-shm 删掉，服务继续往已删除的 WAL 里写，重启就丢、之后的备份也一直是旧数据（生产 Komari 实测）。发现某个进程开着库、手里的 -wal 已从磁盘删掉时告警（bk_sqlite_detached_wal）。
 # 1.6.2: bk_compose_projects 认「上级目录整个进包」：EXTRA_SNAPSHOT_PATHS 登记上级目录（如 /opt/apps）时，下面的 compose 项目原先都误报「数据没有备份」，也不记 compose-project。只认清单里 kind=dir 的上级，且项目目录确实在 rootfs 里（被 EXTRA_SNAPSHOT_EXCLUDES 排除的、只是软链接的仍告警）。
 # 1.6.1: EXTRA_SNAPSHOT_EXCLUDES 改由 bk_dir 统一处理，对所有收进包的目录生效：原先只管 EXTRA_SNAPSHOT_PATHS 循环里的目录，内置先收的 /etc/ufw、站点根（WWWROOT）等写了排除也照收。通配原样交给 find；只在确有匹配时记进 rootfs-skipped，同一行只记一次。
@@ -25,7 +26,7 @@ set -o pipefail
 
 OPS_ENV_FILE="${OPS_ENV_FILE:-/etc/ops-scripts/env.conf}"
 # shellcheck disable=SC2034  # 供调用方查询公共库版本
-OPS_COMMON_VERSION="1.6.3"
+OPS_COMMON_VERSION="1.6.4"
 
 # ── 输出 ────────────────────────────────────────────────────
 # 时间戳在调用时计算，不用启动时冻结的变量 —— 否则长任务的日志
@@ -697,7 +698,8 @@ bk_system() {
   for p in /etc/ssh/ssh_host_*; do [ -f "$p" ] && bk_file "$p"; done
   bk_opt /root/.ssh
   # SSH 两步验证（Google Authenticator）：PAM 配置与 root 的 TOTP 密钥（含应急码）。
-  # 两步验证只管密码登录（密钥登录不要验证码），缺了这两样，新机重启 SSH 后密码登录就过不去；
+  # 缺了这两样，新机重启 SSH 后要验证码的登录就过不去（只管密码登录时是密码登录；sshd 要求
+  # 「密钥 + 验证码」时连密钥登录也进不去，前置机 2026-12 起就是这样）；
   # 密钥原样放回，手机上原来的验证器条目继续可用，不用重新绑定。
   bk_opt /etc/pam.d/sshd
   bk_opt /root/.google_authenticator

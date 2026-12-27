@@ -1112,9 +1112,30 @@ fake_apt() {  # apt-get 只记录调用，不联网
   grep -q pam_google_authenticator /etc/pam.d/sshd
   [ "$(stat -c '%a %U' /root/.google_authenticator)" = "400 root" ]
   grep -q 'install .*libpam-google-authenticator' /tmp/apt.log
-  has "另开一个窗口用原来的密钥测试登录"
+  has "另开一个窗口测试登录"
+  lacks "先输密钥口令"
   lacks "/root/.google_authenticator 不在本机"
   rm -f /etc/pam.d/sshd /root/.google_authenticator
+}
+
+@test "SSH 两步验证：原机要求密钥 + 验证码时照实提示，模块装不上就说明连密钥也登不进" {
+  rm -f /etc/pam.d/sshd /root/.google_authenticator /etc/ssh/sshd_config.d/90-ops-test-2fa.conf
+  make_v2_2fa
+  local s=/tmp/pkgsrc/v2
+  mkdir -p "$s/rootfs/etc/ssh/sshd_config.d"
+  printf '%s\n' 'Match User root' '  AuthenticationMethods publickey,keyboard-interactive' > "$s/rootfs/etc/ssh/sshd_config.d/90-ops-test-2fa.conf"
+  printf '%s\t%s\t%s\t%s\n' /etc/ssh/sshd_config.d/90-ops-test-2fa.conf 644 root:root file >> "$s/restore-manifest.tsv"
+  rm -f "$V2"; seal "$s" "$V2" tar
+  v2_local
+  printf '#!/bin/sh\necho "$*" >> /tmp/apt.log\nexit 100\n' > /usr/local/bin/apt-get; chmod 755 /usr/local/bin/apt-get; : > /tmp/apt.log
+  restore restore "$V2" --no-start
+  grep -q 'AuthenticationMethods publickey,keyboard-interactive' /etc/ssh/sshd_config.d/90-ops-test-2fa.conf
+  has "否则密钥加验证码的登录会失败"
+  has "模块不在时密钥也登不进"
+  has "先输密钥口令，再输验证码"
+  lacks "密钥登录不受影响"
+  fake_apt
+  rm -f /etc/pam.d/sshd /root/.google_authenticator /etc/ssh/sshd_config.d/90-ops-test-2fa.conf
 }
 
 @test "SSH：放回的配置过不了 sshd -t 时告警，要求修好之前不要重启 SSH" {
