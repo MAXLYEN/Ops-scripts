@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # lib/common.sh — 提供配置加载、日志、数据库与站点扫描等公共函数
-# VERSION: 1.6.2
+# VERSION: 1.6.3
+# 1.6.3: 新增 bk_sqlite_backup：线上 SQLite 一律只读在线备份（file:…?mode=ro&readonly_shm=1，退回 mode=ro），校验完整性，失败重试 3 次；bk_file 的 sqlite 与 bk_dir 目录里的库都改用它。原先以普通方式打开再关闭：服务进程的 POSIX 锁丢了时（进程里别处 open/close 过库文件就会全丢），sqlite3 以为自己是最后一个连接，做检查点后把 -wal、-shm 删掉，服务继续往已删除的 WAL 里写，重启就丢、之后的备份也一直是旧数据（生产 Komari 实测）。发现某个进程开着库、手里的 -wal 已从磁盘删掉时告警（bk_sqlite_detached_wal）。
 # 1.6.2: bk_compose_projects 认「上级目录整个进包」：EXTRA_SNAPSHOT_PATHS 登记上级目录（如 /opt/apps）时，下面的 compose 项目原先都误报「数据没有备份」，也不记 compose-project。只认清单里 kind=dir 的上级，且项目目录确实在 rootfs 里（被 EXTRA_SNAPSHOT_EXCLUDES 排除的、只是软链接的仍告警）。
 # 1.6.1: EXTRA_SNAPSHOT_EXCLUDES 改由 bk_dir 统一处理，对所有收进包的目录生效：原先只管 EXTRA_SNAPSHOT_PATHS 循环里的目录，内置先收的 /etc/ufw、站点根（WWWROOT）等写了排除也照收。通配原样交给 find；只在确有匹配时记进 rootfs-skipped，同一行只记一次。
 # 1.6.0: 新增显式启用的自动备份轮转入口，由 backup-rotate 按网盘串行处理配额、已验证包、上传和本地缓冲。
@@ -24,7 +25,7 @@ set -o pipefail
 
 OPS_ENV_FILE="${OPS_ENV_FILE:-/etc/ops-scripts/env.conf}"
 # shellcheck disable=SC2034  # 供调用方查询公共库版本
-OPS_COMMON_VERSION="1.6.2"
+OPS_COMMON_VERSION="1.6.3"
 
 # ── 输出 ────────────────────────────────────────────────────
 # 时间戳在调用时计算，不用启动时冻结的变量 —— 否则长任务的日志
@@ -426,6 +427,59 @@ bk_mkparents() {
   done
 }
 
+# ── 线上 SQLite 的只读备份 ──────────────────────────────────
+# 不能以普通方式打开线上库：关闭时 sqlite3 若判断自己是最后一个连接，会做检查点并删掉 -wal、-shm。
+# 服务进程平时靠 POSIX 锁表明「我还开着」，可这把锁很脆：进程里任何地方 open/close 一次库文件就全丢。
+# 丢了之后宿主机 sqlite3 一关，WAL 就被删，服务继续往已删除的 WAL 里写——重启就丢，备份也一直读旧库。
+# 只读打开（mode=ro）不做检查点、不删文件；readonly_shm=1 连 -shm 也不写。
+
+bk_sqlite_uri() {  # bk_sqlite_uri <路径>：只读打开用的 URI（路径里的 % ? # 转义）
+  local s=$1
+  s=${s//%/%25}; s=${s//\?/%3F}; s=${s//#/%23}
+  printf 'file:%s?mode=ro' "$s"
+}
+
+# bk_sqlite_detached_wal <库>：有进程开着这个库、手里的 -wal 却已从磁盘删掉时返回 0，并输出这些进程号。
+# 库按设备号与 inode 比：容器里的进程看到的是容器内的路径
+bk_sqlite_detached_wal() {
+  local db=$1 id fd l pid x pids=" "
+  [ -e "$db-wal" ] && return 1
+  id=$(stat -Lc '%d:%i' "$db" 2>/dev/null) || return 1
+  for fd in /proc/[0-9]*/fd/*; do
+    l=$(readlink "$fd" 2>/dev/null) || continue
+    case "$l" in */"${db##*/}-wal (deleted)") ;; *) continue ;; esac
+    pid=${fd#/proc/}; pid=${pid%%/*}
+    case "$pids" in *" $pid "*) continue ;; esac
+    for x in /proc/"$pid"/fd/*; do
+      [ "$(stat -Lc '%d:%i' "$x" 2>/dev/null)" = "$id" ] && { pids="$pids$pid "; break; }
+    done
+  done
+  [ "$pids" != " " ] || return 1
+  printf '%s\n' "${pids# }"
+}
+
+# bk_sqlite_backup <库> <目标文件> —— 只读在线备份并校验完整性；不成功隔几秒重试，共 3 次，都不行返回 1
+bk_sqlite_backup() {
+  local src=$1 dst=$2 u i p
+  case "$dst" in *\'*) warn "路径含单引号，sqlite 无法在线备份: $src"; return 1 ;; esac
+  command -v sqlite3 >/dev/null 2>&1 || { warn "没有 sqlite3，无法在线备份: $src"; return 1; }
+  if p=$(bk_sqlite_detached_wal "$src"); then
+    warn "$src 的 -wal 已从磁盘删掉，进程 ${p% } 还在往里写：备份只能拿到 WAL 之前的旧数据，这部分新数据只在已删除的文件里，进程一被强行结束就丢；要让服务正常关库后重启（正常关库时 SQLite 会把 WAL 写回库文件），不要直接 kill"
+  fi
+  u=$(bk_sqlite_uri "$src")
+  for i in 1 2 3; do
+    rm -f "$dst"
+    # 本机 sqlite 不认 readonly_shm、或 -shm 不在时，退回只用 mode=ro（同样不做检查点、不删 WAL）
+    if { sqlite3 "$u&readonly_shm=1" ".backup '$dst'" 2>/dev/null || sqlite3 "$u" ".backup '$dst'" 2>/dev/null; } \
+       && [ "$(sqlite3 "$dst" 'PRAGMA integrity_check;' 2>/dev/null | head -1)" = ok ]; then
+      return 0
+    fi
+    [ "$i" -lt 3 ] && sleep "${BK_SQLITE_RETRY_WAIT:-5}"
+  done
+  rm -f "$dst"
+  return 1
+}
+
 # bk_file <绝对路径> [kind] —— 单个文件进 rootfs。kind：file（默认）/ sqlite / systemd-unit
 # 路径不存在返回 1，由调用方决定要不要告警。
 bk_file() {
@@ -437,9 +491,7 @@ bk_file() {
   bk_mkparents "$p" || { warn "rootfs 目录建不出来: $p"; return 1; }
   if [ "$kind" = sqlite ]; then
     # 直接 cp 会丢 WAL 里的近期数据，也可能拷到写了一半的页
-    case "$dst" in *\'*) warn "路径含单引号，sqlite 无法在线备份: $p"; return 1 ;; esac
-    command -v sqlite3 >/dev/null 2>&1 || { warn "没有 sqlite3，无法在线备份: $p"; return 1; }
-    sqlite3 "$p" ".backup '$dst'" || { warn "sqlite 在线备份失败: $p"; return 1; }
+    bk_sqlite_backup "$p" "$dst" || { warn "sqlite 在线备份失败（重试 3 次）: $p"; return 1; }
     chmod "$(stat -Lc %a "$p")" "$dst"; chown "$(stat -Lc %u:%g "$p")" "$dst"
   else
     cp -pL "$p" "$dst" || { warn "复制失败: $p"; return 1; }
@@ -494,7 +546,7 @@ bk_dir() {
     while IFS= read -r -d '' f; do
       head -c 16 "$f" 2>/dev/null | grep -q '^SQLite format 3' || continue
       case "$f" in *\'*) continue ;; esac
-      sqlite3 "$f" ".backup '$BK_ROOT/rootfs$f.bk-tmp'" 2>/dev/null \
+      bk_sqlite_backup "$f" "$BK_ROOT/rootfs$f.bk-tmp" \
         && cat "$BK_ROOT/rootfs$f.bk-tmp" > "$BK_ROOT/rootfs$f"
       rm -f "$BK_ROOT/rootfs$f.bk-tmp"
     done < <(find "$p" \( "${prune[@]}" \) -prune -o -type f \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' \) -print0)

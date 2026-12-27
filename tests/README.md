@@ -16,7 +16,7 @@
 | `opsctl.bats` | — | 真实 sshd 隔离测试：安装、受限账号、动作协议、任务验收语义（service.control 停用、只写记录的模板做记录一致性验收）、审计与密钥吊销 |
 | `opsctl-journal.py` | — | 测试容器内接收 journald 格式消息，供审计断言使用 |
 | `opsctl-dev-server.py` | — | 启动一次性 SSH 联调容器及仅限回环端口的测试跳板 |
-| `backup.bats` | — | 备份包公共函数（`lib/common.sh` 的 `bk_*`）：GFS 分级保留逐档校验与 60 天滚动、各包的档位与 UTC 包名、上传（含 `.sha256`）与按包清理、历史表只导结构（MySQL 与 SQLite）、rootfs 权限属主、解密密码排除、SQLite 在线备份、systemd 单元归类、MySQL 账号 SQL 格式、连不上 MySQL 时重试与告警原文、PostgreSQL 角色与库导出（没配跳过、重试、单库失败）、compose 的 `env_file`、`EXTRA_SNAPSHOT_EXCLUDES`、优先用宝塔自带的 MySQL 客户端、`set -u` 兼容 |
+| `backup.bats` | — | 备份包公共函数（`lib/common.sh` 的 `bk_*`）：GFS 分级保留逐档校验与 60 天滚动、各包的档位与 UTC 包名、上传（含 `.sha256`）与按包清理、历史表只导结构（MySQL 与 SQLite）、rootfs 权限属主、解密密码排除、SQLite 在线备份、systemd 单元归类、MySQL 账号 SQL 格式、连不上 MySQL 时重试与告警原文、PostgreSQL 角色与库导出（没配跳过、重试、单库失败）、compose 的 `env_file`、`EXTRA_SNAPSHOT_EXCLUDES`、优先用宝塔自带的 MySQL 客户端、线上 SQLite 只读备份（真进程有锁、丢锁两种情况下都不删 `-wal`、不改 `-shm`，`-wal` 已被删时告警，路径转义）、`set -u` 兼容 |
 | `backup-rotation.bats` | — | 新轮转的双盘独立上传、只读接管、配额与永久删除边界、Google `Other` 和面板 4/3 保留 |
 | `fake-rclone.py` | — | 隔离网盘、配额、哈希、上传和删除故障注入 |
 | `live-migrate.bats` | — | 真跑 `migrate/live-migrate` 与 `vault-backup`、`hk-host-backup` 的 `--local-only`（包里只有自己该收的东西、历史表只有结构）：旧机是这台容器（真 crontab、真出加密包），新机由假 ssh 扮演（只读与改防火墙的动作真跑，恢复、验收、停服只记录）；覆盖预检拒绝、演练不动旧机、切换暂停备份任务并停容器、回滚复原、放行名单的增删、DNS 复核 |
@@ -24,6 +24,7 @@
 | `litellm.bats` | — | 真跑 `backup/litellm-fullbackup`、`ops/litellm-drill`、`ops/verify-backup-pass`（含 `.sha256` 缺失与不符、网盘报不报 sha256 两种情况、面板整机备份目录）：ssh 在本机执行远端命令，docker、rclone、curl 换成假实现，7z 与公共库是真的；假 ssh 能注入握手超时、传到一半断开，验证重试与放弃 |
 | `init-fstab.bats` | — | `init/` 01、02、04 的 fstab 校验归类（findmnt 换成桩）：三份 `fstab_verify` 一致、「systemd still uses the old version」算无害而真坏的挂载点照样算、01 与 02 写入后先 reload 再校验；真实 systemd 下的顺序另在特权容器里手动验证 |
 | `linkcheck.bats` | — | 真跑 `ops/newapi-linkcheck`：curl、systemctl、sleep 换成假实现；覆盖不通先重探、重探恢复不报失败、两次都不通才报 `/fail`、内层重探仍不通才重启隧道 |
+| `sqlite-holder.py` | — | 扮演开着 WAL 库的线上服务进程（可让它丢掉 POSIX 锁），`backup.bats` 用 |
 | `fake-pg.bash` | — | 假的宝塔 PostgreSQL（`psql`、`pg_dump`、`pg_dumpall`、`pg_restore`）：记录调用、按状态目录作答，`backup.bats` 与 `restore.bats` 共用 |
 | `newapi.bats` | — | 真跑 `backup/newapi-fullbackup`：ssh 在本机执行远端命令（SQLite 在线快照是真的），docker、rclone、curl 换成假实现；覆盖出包上传、线路抖动时的重试与放弃、落地机报错不重试、残留暂存清理 |
 

@@ -177,6 +177,79 @@ PY
   grep -qP "^$T/src/etc/app\t750\troot:root\tdir$" "$T/pkg/restore-manifest.tsv"
 }
 
+# 线上 SQLite：用真进程扮演服务（tests/sqlite-holder.py），它开着 WAL 库、WAL 里有一行还没写回库文件
+holder_start() {  # holder_start <库> lock|nolock：后台起服务进程，等它就绪；HPID 是进程号
+  rm -f "$T/ctl".*
+  python3 /src/tests/sqlite-holder.py "$1" "$2" "$T/ctl" &
+  HPID=$!
+  for _ in $(seq 100); do [ -e "$T/ctl.ready" ] && return 0; sleep 0.1; done
+  return 1
+}
+holder_finish() {  # 让服务进程再写一行、自查后退出；HRES 是「完整性 行数」（不能放进 $(…)：子 shell 等不到后台进程）
+  touch "$T/ctl.go"; wait "$HPID"; HRES=$(cat "$T/ctl.done")
+}
+
+@test "线上 SQLite：服务进程有锁时，只读备份拿到 WAL 里的新数据，-wal 与 -shm 一个字节不动" {
+  holder_start "$T/k.db" lock
+  shm=$(sha256sum < "$T/k.db-shm")
+  bk_sqlite_backup "$T/k.db" "$T/out.db"
+  [ -e "$T/k.db-wal" ]
+  [ "$(sha256sum < "$T/k.db-shm")" = "$shm" ]
+  [ "$(sqlite3 "$T/out.db" 'SELECT group_concat(x) FROM t')" = base,in-wal ]
+  holder_finish
+  [ "$HRES" = "ok 3" ]
+}
+
+@test "线上 SQLite：服务进程丢了锁（生产 Komari 的状态），只读备份也不会删掉它的 -wal" {
+  holder_start "$T/k.db" nolock
+  shm=$(sha256sum < "$T/k.db-shm")
+  bk_sqlite_backup "$T/k.db" "$T/out.db"
+  [ -e "$T/k.db-wal" ]
+  [ -e "$T/k.db-shm" ]
+  [ "$(sha256sum < "$T/k.db-shm")" = "$shm" ]
+  [ "$(sqlite3 "$T/out.db" 'SELECT group_concat(x) FROM t')" = base,in-wal ]
+  holder_finish
+  [ "$HRES" = "ok 3" ]
+  [ ! -s "$WARN_LOG" ]
+}
+
+@test "线上 SQLite：-wal 已被别人删掉、服务还在写时告警并点出进程；bk_file 与 bk_dir 都走只读备份" {
+  holder_start "$T/k.db" nolock
+  sqlite3 "$T/k.db" 'SELECT count(*) FROM t' >/dev/null   # 旧写法：普通打开再关闭，把 WAL 删了（这就是要修的问题）
+  [ ! -e "$T/k.db-wal" ]
+  bk_sqlite_backup "$T/k.db" "$T/out.db"
+  grep -qF "$T/k.db 的 -wal 已从磁盘删掉，进程 $HPID 还在往里写" "$WARN_LOG"
+  [ "$(sqlite3 "$T/out.db" 'SELECT group_concat(x) FROM t')" = base,in-wal ]   # 删 WAL 前那一次检查点写回了库；之后服务写的都进了已删除的 WAL
+  holder_finish
+  # bk_file / bk_dir：服务丢了锁也不删它的 WAL
+  mkdir -p "$T/app"; : > "$WARN_LOG"
+  holder_start "$T/app/a.db" nolock
+  bk_init "$T/pkg"
+  bk_file "$T/app/a.db" sqlite
+  bk_dir "$T/app"
+  [ -e "$T/app/a.db-wal" ]
+  [ "$(sqlite3 "$T/pkg/rootfs$T/app/a.db" 'SELECT group_concat(x) FROM t')" = base,in-wal ]
+  holder_finish
+  [ "$HRES" = "ok 3" ]
+}
+
+@test "线上 SQLite：路径里有空格、? # % 也能只读备份；库坏了返回失败、不留半个文件" {
+  d="$T/a b?#%25 c"; mkdir -p "$d"
+  sqlite3 "$d/x.db" 'PRAGMA journal_mode=WAL; CREATE TABLE t(x); INSERT INTO t VALUES (7);' >/dev/null
+  bk_sqlite_backup "$d/x.db" "$T/out.db"
+  [ "$(sqlite3 "$T/out.db" 'SELECT x FROM t')" = 7 ]
+  printf 'SQLite format 3\000garbage' > "$T/bad.db"
+  BK_SQLITE_RETRY_WAIT=0 run bk_sqlite_backup "$T/bad.db" "$T/out2.db"
+  [ "$status" -ne 0 ]
+  [ ! -e "$T/out2.db" ]
+}
+
+@test "线上 SQLite：备份脚本与公共库里的 .backup 只出现在 bk_sqlite_backup 里（别处直接打开线上库会删 WAL）" {
+  run awk '/^[a-z_]+\(\) *\{/ { fn = $1 } /\.backup / && !/^[[:space:]]*#/ && fn != "bk_sqlite_backup()" { print FILENAME ":" FNR ": " $0 }' \
+      /src/lib/common.sh /src/backup/*.sh
+  [ -z "$output" ]
+}
+
 @test "bk_file：解密密码拒收；sqlite 走在线备份且完整" {
   bk_init "$T/pkg"
   echo secret > "$T/pass"; BACKUP_PASS_FILE="$T/pass"; bk_init "$T/pkg"

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # backup/hk-host-backup.sh — 前置机整机备份：系统配置、面板、nginx 与证书、ufw、全部 MySQL 账号与业务库（Xboard 等）、
 #                            宝塔 PostgreSQL 的角色与库（Open WebUI 等）、Xboard 目录、Komari、SubConverter、站点；加密上传。每天一次
-# VERSION: 1.2.0
+# VERSION: 1.2.1
+# 1.2.1: komari.db 改用公共库 bk_sqlite_backup 只读在线备份（公共库 1.6.3）：原先普通方式打开，Komari 进程的锁丢了时会删掉线上的 -wal、-shm，之后 Komari 写入的数据重启就丢、备份也一直是旧的。-wal 已被删掉时告警。
 # 1.2.0: 显式启用新轮转策略时按网盘独立配额、上传、校验和清理；Google Drive 成功后推进本地缓冲。
 # 1.1.0: 宝塔 PostgreSQL 进包（公共库 1.5.0 bk_pg：角色与密码哈希、每个库 pg_dump -Fc、配置文件；配了 PG_BIN_DIR 才做，连不上告警不中断）。
 #        compose 用 env_file 引用的文件一起收；EXTRA_SNAPSHOT_EXCLUDES 可排除目录里的缓存。
@@ -133,10 +134,11 @@ fi
 bk_opt /root/deploy
 bk_opt /etc/xboard-toolkit.conf
 
-# 3. Komari：.backup 一致性副本（直接 cp 会丢 WAL 里的近期数据），历史在副本上清空
+# 3. Komari：只读 .backup 一致性副本（直接 cp 会丢 WAL 里的近期数据），历史在副本上清空
 if [ -n "$KOMARI_DATA" ] && [ -f "$KOMARI_DATA/komari.db" ]; then
-    sqlite3 "$KOMARI_DATA/komari.db" ".backup '$STAGE/komari/komari.db'" || die "komari.db 备份失败"
-    sqlite3 "$STAGE/komari/komari.db" "PRAGMA integrity_check;" | head -1 | grep -q '^ok$' || die "komari.db 完整性校验未通过"
+    # 只读打开：普通方式打开再关闭，可能把 Komari 线上的 -wal 删掉（见公共库 bk_sqlite_backup）
+    bk_sqlite_backup "$KOMARI_DATA/komari.db" "$STAGE/komari/komari.db" \
+        || die "komari.db 备份失败（只读在线备份或完整性校验，重试 3 次都没通过）"
     bk_sqlite_strip "$STAGE/komari/komari.db" komari.db logs task_results
     bk_link "$KOMARI_DATA/komari.db" komari/komari.db sqlite
     for d in plugin plugin-data; do bk_opt "$KOMARI_DATA/$d"; done
