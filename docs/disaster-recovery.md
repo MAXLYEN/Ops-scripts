@@ -96,7 +96,7 @@ cat "$(. /etc/ops-scripts/env.conf; echo "${BACKUP_PASS_FILE:-$VW_PASS_FILE}")"
 | --- | --- | --- | --- |
 | **电脑的** `id_ed25519_pc` | 电脑 `~/.ssh/`（Windows 是 `C:\Users\<你>\.ssh\`）；Vaultwarden 一份 | 前置机、编外汇总机、跳板；核心节点只能**经跳板**登录（应急用，见下面第 4 条） | 有 |
 | **前置机的** `core-hub_ed25519` | 前置机 `/root/.ssh/`，`id_ed25519` 是指向它的软链接（脚本都用默认文件名找钥匙）；Vaultwarden 一份；**hk-host 包里也有**（包收整个 `/root/.ssh`） | 所有节点、跳板、编外汇总机。备份拉取、隧道、巡检都用它 | 无（定时任务要用） |
-| **编外汇总机的** `edge-hub_ed25519` | 编外汇总机 `/root/.ssh/`；Vaultwarden 一份 | 编外节点 | 无 |
+| **编外汇总机的** `edge-hub_ed25519` | 编外汇总机 `/root/.ssh/`；Vaultwarden 一份 | **预留给编外节点，目前没有装，登不了任何机器**（编外节点上没装它的公钥，防火墙也没放行编外汇总机）。应急时不要指望它 | 无 |
 
    **电脑那把不在任何备份包里**：电脑没了，就从 Vaultwarden（已登录客户端的离线缓存）取出来，放回电脑的 `~/.ssh/id_ed25519_pc`。它不是默认文件名，所以下文的 `ssh`、`scp` 都带 `-i ~/.ssh/id_ed25519_pc -o IdentitiesOnly=yes`。
 
